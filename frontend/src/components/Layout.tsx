@@ -1,0 +1,35 @@
+import { NavLink, Outlet } from 'react-router-dom';
+
+const LINKS = [
+  { to: '/', label: 'Chat', end: true },
+  { to: '/documents/upload', label: 'Upload Documents', end: false },
+];
+
+export default function Layout() {
+  return (
+    <div className='flex h-screen'>
+      <nav aria-label='Main' className='flex w-56 shrink-0 flex-col gap-1 border-r bg-white p-3'>
+        <div className='mb-4 px-2 text-lg font-bold text-blue-700'>cjai</div>
+        {LINKS.map((l) => (
+          <NavLink
+            key={l.to}
+            to={l.to}
+            end={l.end}
+            className={({ isActive }) =>
+              `rounded-md px-3 py-2 text-sm ${
+                isActive
+                  ? 'bg-blue-50 font-medium text-blue-700'
+                  : 'text-gray-700 hover:bg-gray-100'
+              }`
+            }
+          >
+            {l.label}
+          </NavLink>
+        ))}
+      </nav>
+      <div className='min-w-0 flex-1 overflow-auto'>
+        <Outlet />
+      </div>
+    </div>
+  );
+}

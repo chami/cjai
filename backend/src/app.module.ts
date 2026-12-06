@@ -1,0 +1,22 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import appConfig from './config/app.config';
+import { HealthController } from './controllers/health.controller';
+import { AgentModule } from './modules/agent/agent.module';
+import { ClaudeModule } from './modules/claude/claude.module';
+import { DocumentsModule } from './modules/documents/documents.module';
+import { ImagesModule } from './modules/images/images.module';
+import { RagModule } from './modules/rag/rag.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true, load: [appConfig] }),
+    ClaudeModule,
+    AgentModule,
+    RagModule,
+    DocumentsModule,
+    ImagesModule,
+  ],
+  controllers: [HealthController],
+})
+export class AppModule {}

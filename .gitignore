@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+*.log
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.tsbuildinfo

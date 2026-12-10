@@ -1,0 +1,64 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
+
+export class HistoryMessageDto {
+  @ApiProperty({ enum: ['user', 'assistant'] })
+  @IsIn(['user', 'assistant'])
+  role: 'user' | 'assistant';
+
+  @ApiProperty()
+  @IsString()
+  @MaxLength(8_000)
+  content: string;
+}
+
+export class AskDocumentsDto {
+  @ApiProperty({ example: "What are Avery Quinlan's development areas?" })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(2_000)
+  question: string;
+
+  @ApiPropertyOptional({ default: 5, description: 'Chunks to retrieve' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  topK?: number;
+
+  @ApiPropertyOptional({
+    type: [HistoryMessageDto],
+    description: 'Earlier turns of the conversation, oldest first',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => HistoryMessageDto)
+  history?: HistoryMessageDto[];
+}
+
+export interface AskSource {
+  document: string;
+  section?: string;
+  score: number;
+  snippet: string;
+}
+
+export interface AskAnswer {
+  answer: string;
+  sources: AskSource[];
+}

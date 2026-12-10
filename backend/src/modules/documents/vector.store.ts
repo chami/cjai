@@ -29,6 +29,16 @@ export interface ChunkRow {
   embedding: Float32Array;
 }
 
+export interface SearchableChunk {
+  id: string;
+  documentId: string;
+  documentName: string;
+  section: string | null;
+  text: string;
+  embeddingModel: string;
+  embedding: Float32Array;
+}
+
 /** SQLite persistence for documents, their chunks and the chunk embeddings. */
 @Injectable()
 export class VectorStore implements OnModuleDestroy {
@@ -145,6 +155,31 @@ export class VectorStore implements OnModuleDestroy {
       .prepare('SELECT COUNT(*) AS n FROM chunks WHERE document_id = ?')
       .get(documentId) as { n: number };
     return r.n;
+  }
+
+  /** Every embedded chunk with its document, for similarity search. */
+  searchableChunks(): SearchableChunk[] {
+    const rows = this.db
+      .prepare(
+        `SELECT c.id, c.document_id, d.name, c.section, c.text, d.embedding_model, c.embedding
+         FROM chunks c JOIN documents d ON d.id = c.document_id
+         WHERE d.status = 'processed' AND d.embedding_model IS NOT NULL`,
+      )
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => {
+      const blob = r.embedding as Uint8Array;
+      // copy into an aligned buffer: the blob's byteOffset may not be a multiple of 4
+      const copy = new Uint8Array(blob).buffer;
+      return {
+        id: r.id as string,
+        documentId: r.document_id as string,
+        documentName: r.name as string,
+        section: (r.section as string | null) ?? null,
+        text: r.text as string,
+        embeddingModel: r.embedding_model as string,
+        embedding: new Float32Array(copy),
+      };
+    });
   }
 
   /** Section label of each chunk, in order. */

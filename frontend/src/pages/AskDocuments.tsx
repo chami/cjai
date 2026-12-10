@@ -1,18 +1,12 @@
+import { askDocuments, AskSource } from '@/services/documents';
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
-
-// UI only: no Q&A API exists yet. Replace `askDocuments` with a call to the backend.
-interface Source {
-  document: string;
-  section?: string;
-  score: number;
-  snippet: string;
-}
 
 interface Message {
   id: number;
   role: 'user' | 'assistant';
   text: string;
-  sources?: Source[];
+  sources?: AskSource[];
+  error?: boolean;
 }
 
 const SUGGESTIONS = [
@@ -20,30 +14,6 @@ const SUGGESTIONS = [
   'What strengths do raters see in Rowan Feld?',
   'How many days of annual leave do employees get?',
 ];
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-const askDocuments = async (_question: string): Promise<Omit<Message, 'id' | 'role'>> => {
-  await new Promise((r) => setTimeout(r, 900));
-  return {
-    text: 'This is a sample answer. Once connected, Claude will answer using only the chunks retrieved from your documents and cite them below.',
-    sources: [
-      {
-        document: 'P-1001-leadership-360.pdf',
-        section: 'Development Areas',
-        score: 0.86,
-        snippet:
-          'Communicates Effectively (score 2.1): raters say updates are often long and bury the main point.',
-      },
-      {
-        document: 'P-1001-leadership-360.pdf',
-        section: 'Development Recommendations',
-        score: 0.71,
-        snippet:
-          'Lead with the conclusion, then give the supporting detail in three points or fewer.',
-      },
-    ],
-  };
-};
 
 export default function AskDocuments() {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -62,9 +32,27 @@ export default function AskDocuments() {
     setInput('');
     setMessages((m) => [...m, { id: nextId.current++, role: 'user', text: q }]);
     setPending(true);
-    const reply = await askDocuments(q);
-    setMessages((m) => [...m, { id: nextId.current++, role: 'assistant', ...reply }]);
-    setPending(false);
+    try {
+      // Earlier turns let the backend resolve follow-ups like "what about her score?".
+      const history = messages
+        .filter((m) => !m.error)
+        .map((m) => ({ role: m.role, content: m.text }));
+      const { answer, sources } = await askDocuments(q, history);
+      setMessages((m) => [
+        ...m,
+        { id: nextId.current++, role: 'assistant', text: answer, sources },
+      ]);
+    } catch (e) {
+      const msg =
+        (e as { response?: { data?: { message?: string } } }).response?.data?.message ??
+        (e as Error).message;
+      setMessages((m) => [
+        ...m,
+        { id: nextId.current++, role: 'assistant', text: msg, error: true },
+      ]);
+    } finally {
+      setPending(false);
+    }
   };
 
   const onSubmit = (e: FormEvent) => {
@@ -179,9 +167,6 @@ export default function AskDocuments() {
             Send
           </button>
         </div>
-        <p className='mx-auto mt-2 max-w-3xl text-xs text-gray-400'>
-          Sample answers only: not connected to the documents yet.
-        </p>
       </form>
     </div>
   );

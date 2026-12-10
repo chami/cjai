@@ -40,3 +40,23 @@ export const uploadDocument = ({ file, model }: { file: File; model?: string }) 
 };
 
 export const deleteDocument = (id: string) => api.delete(`/documents/${id}`).then(() => undefined);
+
+export interface AskSource {
+  document: string;
+  section?: string;
+  score: number;
+  snippet: string;
+}
+
+export interface AskAnswer {
+  answer: string;
+  sources: AskSource[];
+}
+
+export interface HistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export const askDocuments = (question: string, history: HistoryMessage[] = []) =>
+  api.post<AskAnswer>('/documents/ask', { question, history }).then((r) => r.data);

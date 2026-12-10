@@ -11,12 +11,26 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AskService } from './ask.service';
 import { DocumentsService, MAX_FILE_BYTES } from './documents.service';
+import { AskDocumentsDto } from './dto/ask.dto';
 
 @ApiTags('documents')
 @Controller('documents')
 export class DocumentsController {
-  constructor(private readonly documents: DocumentsService) {}
+  constructor(
+    private readonly documents: DocumentsService,
+    private readonly asker: AskService,
+  ) {}
+
+  @Post('ask')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Answer a question from the uploaded documents (RAG)',
+  })
+  ask(@Body() body: AskDocumentsDto) {
+    return this.asker.ask(body.question, body.topK, body.history);
+  }
 
   @Post('upload')
   @ApiConsumes('multipart/form-data')

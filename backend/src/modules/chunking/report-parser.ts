@@ -57,6 +57,7 @@ const SCORE_ROW = /^(.+?) (\d\.\d) (\d{1,2})$/;
 export function parseReport(
   raw: string,
   headings: string[] = REPORT_HEADINGS,
+  { scoreSummaryAsSection = false } = {},
 ): ParsedReport {
   const lines = raw
     .replace(/\r\n/g, '\n')
@@ -80,6 +81,12 @@ export function parseReport(
   const flush = () => {
     if (!current) return;
     if (current.heading === 'Score Summary') {
+      // Keep the table as text too when asked, so it can be searched.
+      if (scoreSummaryAsSection)
+        sections.push({
+          heading: current.heading,
+          text: current.lines.join('; '),
+        });
       for (const line of current.lines) {
         const m = line.match(SCORE_ROW);
         if (m)

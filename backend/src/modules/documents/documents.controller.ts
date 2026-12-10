@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Delete,
   Get,
@@ -19,12 +20,24 @@ export class DocumentsController {
 
   @Post('upload')
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Upload and process a document (field name: file)' })
+  @ApiOperation({
+    summary:
+      'Upload and process a document (field: file, optional field: model)',
+  })
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES } }),
   )
-  async upload(@UploadedFile() file: Express.Multer.File) {
-    return this.documents.process(file);
+  async upload(
+    @UploadedFile() file: Express.Multer.File,
+    @Body('model') model?: string,
+  ) {
+    return this.documents.process(file, model);
+  }
+
+  @Get('models')
+  @ApiOperation({ summary: 'Embedding models (Ollama and Voyage AI)' })
+  models() {
+    return this.documents.models();
   }
 
   @Get()

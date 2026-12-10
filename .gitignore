@@ -9,3 +9,4 @@ coverage
 *.tsbuildinfo
 .env
 backend/knowledge/chunks
+backend/data

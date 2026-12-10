@@ -9,14 +9,32 @@ export interface DocumentSummary {
   error?: string;
   charCount: number;
   wordCount: number;
+  chunkCount: number;
+  embeddingModel?: string;
+  chunkStrategy?: 'sections' | 'sentences';
   preview: string;
   uploadedAt: string;
 }
 
 export const listDocuments = () => api.get<DocumentSummary[]>('/documents').then((r) => r.data);
 
-export const uploadDocument = (file: File) => {
+export interface ModelOption {
+  id: string;
+  provider: 'ollama' | 'voyage';
+  name: string;
+}
+
+export interface EmbeddingModels {
+  models: ModelOption[];
+  default: string;
+  errors: string[];
+}
+
+export const listModels = () => api.get<EmbeddingModels>('/documents/models').then((r) => r.data);
+
+export const uploadDocument = ({ file, model }: { file: File; model?: string }) => {
   const form = new FormData();
+  if (model) form.append('model', model);
   form.append('file', file);
   return api.post<DocumentSummary>('/documents/upload', form).then((r) => r.data);
 };

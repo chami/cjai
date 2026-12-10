@@ -111,3 +111,61 @@ export function structureChunks(
 function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 }
+
+/**
+ * Strategy for arbitrary uploaded text (no known structure): pack sentences
+ * into chunks of at most `maxTokens`, with a one-sentence overlap. A "sentence"
+ * longer than a chunk (CSV, JSON, minified text) is first cut on word counts.
+ */
+export function textChunks(
+  text: string,
+  docId: string,
+  { maxTokens = 250 } = {},
+): Chunk[] {
+  const maxChars = maxTokens * 4;
+  const clean = text.replace(/\s+/g, ' ').trim();
+  const sentences = splitSentences(clean).flatMap((s) =>
+    s.length <= maxChars ? [s] : hardSplit(s, maxChars),
+  );
+
+  const pieces: string[] = [];
+  let current: string[] = [];
+  for (const s of sentences) {
+    if (
+      current.length &&
+      estimateTokens([...current, s].join(' ')) > maxTokens
+    ) {
+      pieces.push(current.join(' '));
+      // Overlap one sentence, but only if it leaves room for the next one.
+      const last = current[current.length - 1];
+      current = estimateTokens(`${last} ${s}`) <= maxTokens ? [last] : [];
+    }
+    current.push(s);
+  }
+  if (current.length) pieces.push(current.join(' '));
+
+  return pieces.map((piece, i) => ({
+    id: `${docId}#text-${i}`,
+    text: piece,
+    metadata: { docId, strategy: 'fixed' as const },
+  }));
+}
+
+function hardSplit(s: string, maxChars: number): string[] {
+  const out: string[] = [];
+  let cur = '';
+  for (const w of s.split(' ')) {
+    if (cur && cur.length + w.length + 1 > maxChars) {
+      out.push(cur);
+      cur = '';
+    }
+    // a single token longer than a chunk: slice it
+    for (let i = 0; i < w.length; i += maxChars) {
+      const part = w.slice(i, i + maxChars);
+      if (part.length === maxChars) out.push(part);
+      else cur = cur ? `${cur} ${part}` : part;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}

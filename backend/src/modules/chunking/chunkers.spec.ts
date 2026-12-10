@@ -4,6 +4,7 @@ import {
   packSentences,
   splitSentences,
   structureChunks,
+  textChunks,
 } from './chunkers';
 import { parseReport } from './report-parser';
 
@@ -114,5 +115,19 @@ describe('structureChunks', () => {
       section: 'Development Areas',
       strategy: 'structure',
     });
+  });
+});
+
+describe('textChunks', () => {
+  it('keeps every chunk within the token budget, even for unpunctuated text', () => {
+    const blob = Array.from({ length: 2000 }, (_, i) => `w${i}`).join(' ');
+    const chunks = textChunks(blob, 'd', { maxTokens: 100 });
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks)
+      expect(estimateTokens(c.text)).toBeLessThanOrEqual(100);
+  });
+
+  it('returns nothing for empty text', () => {
+    expect(textChunks('   ', 'd')).toEqual([]);
   });
 });

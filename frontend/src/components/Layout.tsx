@@ -3,6 +3,7 @@ import { NavLink, Outlet } from 'react-router-dom';
 const LINKS = [
   { to: '/', label: 'Chat', end: true },
   { to: '/documents/upload', label: 'Upload Documents', end: false },
+  { to: '/documents/ask', label: 'Ask Documents', end: false },
 ];
 
 export default function Layout() {

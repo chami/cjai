@@ -6,24 +6,13 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PDFParse } from 'pdf-parse';
+import { Chunk, structureChunks, textChunks } from '../chunking/chunkers';
+import { parseReport } from '../chunking/report-parser';
+import { EmbeddingsService } from './embeddings.service';
+import { ChunkRow, DocumentRow, VectorStore } from './vector.store';
 
-export type DocumentStatus = 'processed' | 'failed';
-
-export interface StoredDocument {
-  id: string;
-  name: string;
-  mimeType: string;
-  size: number;
-  status: DocumentStatus;
-  error?: string;
-  charCount: number;
-  wordCount: number;
-  preview: string;
-  uploadedAt: string;
-  text: string;
-}
-
-export type DocumentSummary = Omit<StoredDocument, 'text'>;
+export type DocumentStatus = DocumentRow['status'];
+export type DocumentSummary = DocumentRow;
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const TEXT_EXT = new Set(['txt', 'md', 'csv', 'json', 'log', 'xml', 'html']);
@@ -31,10 +20,20 @@ const SUPPORTED = [...TEXT_EXT, 'pdf'];
 
 @Injectable()
 export class DocumentsService {
-  private readonly docs = new Map<string, StoredDocument>();
+  constructor(
+    private readonly store: VectorStore,
+    private readonly embeddings: EmbeddingsService,
+  ) {}
 
-  /** Extract text and store the document. Unsupported/unreadable files are recorded as failed. */
-  async process(file: Express.Multer.File): Promise<DocumentSummary> {
+  /**
+   * Read the file, extract text, chunk it, embed the chunks and save everything
+   * to the database. Unsupported/unreadable files, and embedding failures, are
+   * recorded as failed (with no chunks) so the UI can show why.
+   */
+  async process(
+    file: Express.Multer.File,
+    model?: string,
+  ): Promise<DocumentSummary> {
     if (!file) throw new BadRequestException('No file uploaded');
     if (file.size > MAX_FILE_BYTES)
       throw new PayloadTooLargeException('File exceeds 10 MB');
@@ -45,7 +44,7 @@ export class DocumentsService {
     const isPdf = file.mimetype === 'application/pdf' || ext === 'pdf';
     const isText = file.mimetype.startsWith('text/') || TEXT_EXT.has(ext);
 
-    const doc: StoredDocument = {
+    const doc: DocumentRow = {
       id: randomUUID(),
       name,
       mimeType: file.mimetype,
@@ -53,11 +52,12 @@ export class DocumentsService {
       status: 'processed',
       charCount: 0,
       wordCount: 0,
+      chunkCount: 0,
       preview: '',
       uploadedAt: new Date().toISOString(),
-      text: '',
     };
 
+    // 1. Read
     let text: string | undefined;
     if (isPdf) {
       try {
@@ -75,15 +75,60 @@ export class DocumentsService {
       doc.error = `Unsupported file type ".${ext}". Supported: ${SUPPORTED.join(', ')}`;
     }
 
+    let fullText = '';
     if (text !== undefined) {
-      text = text.replace(/\r\n/g, '\n').trim();
-      doc.text = text;
-      doc.charCount = text.length;
-      doc.wordCount = text ? text.split(/\s+/).length : 0;
-      doc.preview = text.slice(0, 240);
+      fullText = text.replace(/\r\n/g, '\n').trim();
+      doc.charCount = fullText.length;
+      doc.wordCount = fullText ? fullText.split(/\s+/).length : 0;
+      doc.preview = fullText.slice(0, 240);
     }
-    this.docs.set(doc.id, doc);
-    return this.summary(doc);
+
+    // 2. Chunk and 3. Embed
+    let chunks: ChunkRow[] = [];
+    if (doc.status === 'processed' && fullText) {
+      const { pieces, strategy } = this.chunk(fullText, doc.id);
+      doc.chunkStrategy = strategy;
+      try {
+        const vectors = await this.embeddings.embed(
+          pieces.map((p) => p.text),
+          'document',
+          model || undefined,
+        );
+        chunks = pieces.map((p, index) => ({
+          id: p.id,
+          index,
+          text: p.text,
+          section: p.metadata.section,
+          embedding: vectors[index],
+        }));
+        doc.embeddingModel = model || this.embeddings.defaultModel;
+      } catch (e) {
+        doc.status = 'failed';
+        doc.error = `Embedding failed: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+
+    // 4. Save
+    doc.chunkCount = chunks.length;
+    this.store.save(doc, fullText, chunks);
+    return doc;
+  }
+
+  /**
+   * Assessment reports are chunked by section (Overview, Score Summary, ...),
+   * each chunk carrying a context header. Anything else, or a document where
+   * fewer than 3 known headings are found, falls back to sentence chunking.
+   */
+  private chunk(
+    text: string,
+    docId: string,
+  ): { pieces: Chunk[]; strategy: 'sections' | 'sentences' } {
+    const report = parseReport(text, undefined, {
+      scoreSummaryAsSection: true,
+    });
+    if (report.sections.length >= 3 && report.meta.participantId !== 'unknown')
+      return { pieces: structureChunks(report, docId), strategy: 'sections' };
+    return { pieces: textChunks(text, docId), strategy: 'sentences' };
   }
 
   private async extractPdf(data: Buffer): Promise<string> {
@@ -95,18 +140,16 @@ export class DocumentsService {
     }
   }
 
+  models() {
+    return this.embeddings.listModels();
+  }
+
   list(): DocumentSummary[] {
-    return [...this.docs.values()]
-      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))
-      .map((d) => this.summary(d));
+    return this.store.list();
   }
 
   remove(id: string): void {
-    if (!this.docs.delete(id))
+    if (!this.store.remove(id))
       throw new NotFoundException('Document not found');
-  }
-
-  private summary({ text: _text, ...rest }: StoredDocument): DocumentSummary {
-    return rest;
   }
 }

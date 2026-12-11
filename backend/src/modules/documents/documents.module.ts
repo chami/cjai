@@ -10,6 +10,6 @@ import { VectorStore } from './vector.store';
   imports: [ClaudeModule], // provides the shared Anthropic client
   providers: [DocumentsService, AskService, EmbeddingsService, VectorStore],
   controllers: [DocumentsController],
-  exports: [DocumentsService],
+  exports: [DocumentsService, VectorStore],
 })
 export class DocumentsModule {}

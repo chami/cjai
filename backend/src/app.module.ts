@@ -6,6 +6,7 @@ import { AgentModule } from './modules/agent/agent.module';
 import { ClaudeModule } from './modules/claude/claude.module';
 import { DocumentsModule } from './modules/documents/documents.module';
 import { ImagesModule } from './modules/images/images.module';
+import { LangChainModule } from './modules/langchain/langchain.module';
 import { RagModule } from './modules/rag/rag.module';
 
 @Module({
@@ -16,6 +17,7 @@ import { RagModule } from './modules/rag/rag.module';
     RagModule,
     DocumentsModule,
     ImagesModule,
+    LangChainModule,
   ],
   controllers: [HealthController],
 })

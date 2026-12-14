@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { extractCitedIds } from './citations';
+import { assembleContext } from './context-assembly';
 import { AskAnswer, AskSource, HistoryMessageDto } from './dto/ask.dto';
 import { EmbeddingsService } from './embeddings.service';
 import { SearchableChunk, VectorStore } from './vector.store';
@@ -41,6 +42,8 @@ export class AskService {
   private readonly logger = new Logger(AskService.name);
   private readonly model: string;
   private readonly rewriteModel: string;
+  private readonly tokenBudget: number;
+  private readonly minScore: number;
 
   constructor(
     private readonly store: VectorStore,
@@ -51,6 +54,8 @@ export class AskService {
     this.model = config.get<string>('ANTHROPIC_MODEL') ?? 'claude-opus-5-5';
     this.rewriteModel =
       config.get<string>('ASK_REWRITE_MODEL') ?? 'claude-haiku-5-5';
+    this.tokenBudget = Number(config.get('ASK_CONTEXT_TOKENS') ?? 3000);
+    this.minScore = Number(config.get('ASK_MIN_SCORE') ?? 0);
   }
 
   async ask(
@@ -62,9 +67,8 @@ export class AskService {
 
     // 1. Retrieve, using a standalone version of a follow-up question
     const query = await this.standaloneQuestion(question, turns);
-    const hits = await this.retrieve(query, topK);
-
-    console.log('hits', hits);
+    // Fetch spare candidates so assembly can skip duplicates and still fill topK.
+    const hits = await this.retrieve(query, topK * 3);
 
     if (hits.length === 0)
       return {
@@ -73,25 +77,37 @@ export class AskService {
         sources: [],
       };
 
+    // 2. Augment: pick, dedupe, budget, order and number the chunks
+    const { context, chunks, stats } = assembleContext(hits, {
+      maxChunks: topK,
+      tokenBudget: this.tokenBudget,
+      minScore: this.minScore,
+    });
+    this.logger.debug(`context: ${JSON.stringify(stats)}`);
+
+    const contextInfo = {
+      included: stats.included,
+      estimatedTokens: stats.estimatedTokens,
+      dropped: stats.dropped,
+    };
+    if (chunks.length === 0)
+      return {
+        answer: "I don't know: no sufficiently relevant passages were found.",
+        sources: [],
+        context: contextInfo,
+      };
+
     const toSources = (answer: string): AskSource[] => {
-      const cited = extractCitedIds(answer, hits.length);
-      return hits.map((h, i) => ({
-        index: i + 1,
-        cited: cited.has(i + 1),
-        document: h.chunk.documentName,
-        section: h.chunk.section ?? undefined,
-        score: Number(h.score.toFixed(3)),
-        snippet: h.chunk.text,
+      const cited = extractCitedIds(answer, chunks.length);
+      return chunks.map((c) => ({
+        index: c.number,
+        cited: cited.has(c.number),
+        document: c.chunk.documentName,
+        section: c.chunk.section ?? undefined,
+        score: Number(c.score.toFixed(3)),
+        snippet: c.chunk.text,
       }));
     };
-
-    // 2. Augment
-    const context = hits
-      .map(
-        (h, i) =>
-          `<chunk id="${i + 1}" document="${h.chunk.documentName}"${h.chunk.section ? ` section="${h.chunk.section}"` : ''}>\n${h.chunk.text}\n</chunk>`,
-      )
-      .join('\n');
 
     // 3. Generate
     try {
@@ -110,7 +126,7 @@ export class AskService {
       const answer = res.content
         .flatMap((b) => (b.type === 'text' ? [b.text] : []))
         .join('');
-      return { answer, sources: toSources(answer) };
+      return { answer, sources: toSources(answer), context: contextInfo };
     } catch (err) {
       if (
         err instanceof Anthropic.APIError &&

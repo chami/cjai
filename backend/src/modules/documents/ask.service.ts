@@ -10,6 +10,7 @@ import { extractCitedIds } from './citations';
 import { assembleContext } from './context-assembly';
 import { AskAnswer, AskSource, HistoryMessageDto } from './dto/ask.dto';
 import { EmbeddingsService } from './embeddings.service';
+import { RerankService } from './rerank.service';
 import { SearchableChunk, VectorStore } from './vector.store';
 
 const SYSTEM = `You answer questions using ONLY the provided context chunks.
@@ -50,6 +51,7 @@ export class AskService {
     private readonly embeddings: EmbeddingsService,
     private readonly client: Anthropic,
     config: ConfigService,
+    private readonly reranker?: RerankService,
   ) {
     this.model = config.get<string>('ANTHROPIC_MODEL') ?? 'claude-opus-5-5';
     this.rewriteModel =
@@ -67,8 +69,13 @@ export class AskService {
 
     // 1. Retrieve, using a standalone version of a follow-up question
     const query = await this.standaloneQuestion(question, turns);
-    // Fetch spare candidates so assembly can skip duplicates and still fill topK.
-    const hits = await this.retrieve(query, topK * 3);
+    // Fetch spare candidates so assembly can skip duplicates and still fill
+    // topK. With reranking, cast a wider net: the reranker picks the best.
+    const rerank = this.reranker?.enabled ? this.reranker : undefined;
+    let hits = await this.retrieve(
+      query,
+      rerank ? Math.max(topK * 4, 20) : topK * 3,
+    );
 
     if (hits.length === 0)
       return {
@@ -76,6 +83,8 @@ export class AskService {
           "I don't know: no documents have been uploaded and embedded yet.",
         sources: [],
       };
+
+    if (rerank) hits = await rerank.rerank(query, hits);
 
     // 2. Augment: pick, dedupe, budget, order and number the chunks
     const { context, chunks, stats } = assembleContext(hits, {

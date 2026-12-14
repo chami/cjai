@@ -21,6 +21,109 @@ export type AskFn = (
   history: HistoryMessage[],
 ) => Promise<AskAnswer & { query?: string }>;
 
+/** Turns [1] / [2][3] in an answer into clickable markers. */
+function AnswerText({
+  text,
+  count,
+  onCite,
+}: {
+  text: string;
+  count: number;
+  onCite: (n: number) => void;
+}) {
+  return (
+    <>
+      {text.split(/(\[\d+\])/g).map((part, i) => {
+        const n = /^\[(\d+)\]$/.exec(part)?.[1];
+        if (!n || Number(n) < 1 || Number(n) > count) return part;
+        return (
+          <button
+            key={i}
+            type='button'
+            onClick={() => onCite(Number(n))}
+            className='mx-0.5 align-super text-[10px] font-semibold text-blue-600 hover:underline'
+            title={`Show source ${n}`}
+          >
+            [{n}]
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+function SourceItem({
+  s,
+  id,
+  active,
+}: {
+  s: NonNullable<AskAnswer['sources']>[number];
+  id: string;
+  active: boolean;
+}) {
+  return (
+    <li
+      id={id}
+      className={`rounded-lg border p-3 ${active ? 'border-blue-400 bg-blue-50' : 'bg-gray-50'}`}
+    >
+      <div className='flex items-center justify-between gap-3 text-xs'>
+        <span className='min-w-0 truncate font-medium text-gray-700'>
+          [{s.index}] {s.document}
+          {s.section && (
+            <span className='ml-2 rounded-full bg-blue-50 px-2 py-0.5 font-normal text-blue-700'>
+              {s.section}
+            </span>
+          )}
+        </span>
+        <span className='shrink-0 text-gray-500' title='Similarity score'>
+          {s.score.toFixed(2)}
+        </span>
+      </div>
+      <p className='mt-1 text-gray-600'>{s.snippet}</p>
+    </li>
+  );
+}
+
+function SourcesPanel({
+  msgId,
+  sources,
+  open,
+  onToggle,
+  activeN,
+}: {
+  msgId: number;
+  sources: NonNullable<AskAnswer['sources']>;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+  activeN: number | null;
+}) {
+  const cited = sources.filter((s) => s.cited);
+  const others = sources.filter((s) => !s.cited);
+  const item = (s: (typeof sources)[number]) => (
+    <SourceItem key={s.index} s={s} id={`src-${msgId}-${s.index}`} active={activeN === s.index} />
+  );
+  return (
+    <details
+      className='mt-2 text-sm'
+      open={open}
+      onToggle={(e) => onToggle((e.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary className='cursor-pointer text-xs text-gray-500'>
+        {cited.length > 0
+          ? `${cited.length} cited source${cited.length > 1 ? 's' : ''}`
+          : `${sources.length} retrieved source${sources.length > 1 ? 's' : ''}`}
+      </summary>
+      {cited.length > 0 && <ul className='mt-2 space-y-2'>{cited.map(item)}</ul>}
+      {others.length > 0 && (
+        <>
+          {cited.length > 0 && <p className='mt-3 text-xs text-gray-400'>Also retrieved</p>}
+          <ul className='mt-2 space-y-2'>{others.map(item)}</ul>
+        </>
+      )}
+    </details>
+  );
+}
+
 export default function AskChat({
   title,
   subtitle,
@@ -35,6 +138,22 @@ export default function AskChat({
   const [pending, setPending] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(1);
+  // Message whose sources panel is open, and the source currently highlighted.
+  const [openMsg, setOpenMsg] = useState<number | null>(null);
+  const [active, setActive] = useState<{ msg: number; n: number } | null>(null);
+
+  const showSource = (msg: number, n: number) => {
+    setOpenMsg(msg);
+    setActive({ msg, n });
+    // Wait for the <details> to open before scrolling to the item.
+    setTimeout(
+      () =>
+        document
+          .getElementById(`src-${msg}-${n}`)
+          ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }),
+      0,
+    );
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' });
@@ -122,35 +241,25 @@ export default function AskChat({
                         : 'border bg-white text-gray-800'
                   }`}
                 >
-                  {m.text}
+                  {m.role === 'assistant' && !m.error && m.sources?.length ? (
+                    <AnswerText
+                      text={m.text}
+                      count={m.sources.length}
+                      onCite={(n) => showSource(m.id, n)}
+                    />
+                  ) : (
+                    m.text
+                  )}
                 </div>
                 {m.query && <p className='mt-1 text-xs text-gray-400'>Searched for: {m.query}</p>}
                 {m.sources && m.sources.length > 0 && (
-                  <details className='mt-2 text-sm'>
-                    <summary className='cursor-pointer text-xs text-gray-500'>
-                      {m.sources.length} source{m.sources.length > 1 ? 's' : ''}
-                    </summary>
-                    <ul className='mt-2 space-y-2'>
-                      {m.sources.map((s, i) => (
-                        <li key={i} className='rounded-lg border bg-gray-50 p-3'>
-                          <div className='flex items-center justify-between gap-3 text-xs'>
-                            <span className='min-w-0 truncate font-medium text-gray-700'>
-                              [{i + 1}] {s.document}
-                              {s.section && (
-                                <span className='ml-2 rounded-full bg-blue-50 px-2 py-0.5 font-normal text-blue-700'>
-                                  {s.section}
-                                </span>
-                              )}
-                            </span>
-                            <span className='shrink-0 text-gray-500' title='Similarity score'>
-                              {s.score.toFixed(2)}
-                            </span>
-                          </div>
-                          <p className='mt-1 text-gray-600'>{s.snippet}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
+                  <SourcesPanel
+                    msgId={m.id}
+                    sources={m.sources}
+                    open={openMsg === m.id}
+                    onToggle={(o) => setOpenMsg(o ? m.id : null)}
+                    activeN={active?.msg === m.id ? active.n : null}
+                  />
                 )}
               </div>
             </div>

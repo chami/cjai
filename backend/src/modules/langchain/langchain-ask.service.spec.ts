@@ -100,7 +100,10 @@ describe('LangChainAskService', () => {
       section: 'Facts',
       score: 1,
       snippet: 'Cats purr.',
+      index: 1,
+      cited: true,
     });
+    expect(r.sources[1]).toMatchObject({ index: 2, cited: false });
   });
 
   it('rewrites a follow-up using the history before retrieval', async () => {

@@ -42,6 +42,8 @@ export const uploadDocument = ({ file, model }: { file: File; model?: string }) 
 export const deleteDocument = (id: string) => api.delete(`/documents/${id}`).then(() => undefined);
 
 export interface AskSource {
+  index: number;
+  cited: boolean;
   document: string;
   section?: string;
   score: number;

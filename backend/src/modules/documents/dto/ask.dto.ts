@@ -52,6 +52,10 @@ export class AskDocumentsDto {
 }
 
 export interface AskSource {
+  /** 1-based number the model uses to cite this chunk, e.g. [1]. */
+  index: number;
+  /** True when the answer cites this chunk. */
+  cited: boolean;
   document: string;
   section?: string;
   score: number;

@@ -80,7 +80,13 @@ describe('AskService', () => {
     const r = await svc.ask('Do cats purr?', 2);
     expect(r.answer).toBe('Answer [1]');
     expect(r.sources.map((s) => s.document)).toEqual(['cats.txt', 'dogs.txt']);
-    expect(r.sources[0]).toMatchObject({ section: 'Facts', score: 1 });
+    expect(r.sources[0]).toMatchObject({
+      section: 'Facts',
+      score: 1,
+      index: 1,
+      cited: true,
+    });
+    expect(r.sources[1]).toMatchObject({ index: 2, cited: false });
     const prompt = (
       create.mock.calls[0] as unknown as [{ messages: { content: string }[] }]
     )[0].messages[0].content;

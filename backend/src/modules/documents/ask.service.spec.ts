@@ -95,6 +95,29 @@ describe('AskService', () => {
     );
   });
 
+  it('leaves a duplicate chunk (same file uploaded twice) out of the prompt', async () => {
+    const { svc, store, create } = setup('Answer [1]');
+    const chunk = (id: string) => ({
+      id,
+      index: 0,
+      text: 'Cats purr when content.',
+      embedding: Float32Array.from([1, 0]),
+    });
+    store.save(doc('1', 'cats.txt'), 'cats', [chunk('a')]);
+    store.save(doc('2', 'cats-copy.txt'), 'cats', [chunk('b')]);
+
+    const r = await svc.ask('Do cats purr?');
+    expect(r.sources).toHaveLength(1);
+    expect(r.context).toMatchObject({
+      included: 1,
+      dropped: { duplicate: 1 },
+    });
+    const prompt = (
+      create.mock.calls[0] as unknown as [{ messages: { content: string }[] }]
+    )[0].messages[0].content;
+    expect(prompt.match(/<chunk /g)).toHaveLength(1);
+  });
+
   it('embeds the question once per embedding model in use', async () => {
     const { svc, store, embeddings } = setup();
     const v = Float32Array.from([1, 0]);

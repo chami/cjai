@@ -33,6 +33,8 @@ export interface SearchableChunk {
   id: string;
   documentId: string;
   documentName: string;
+  /** Position of the chunk in its document (reading order). */
+  index: number;
   section: string | null;
   text: string;
   embeddingModel: string;
@@ -161,7 +163,7 @@ export class VectorStore implements OnModuleDestroy {
   searchableChunks(): SearchableChunk[] {
     const rows = this.db
       .prepare(
-        `SELECT c.id, c.document_id, d.name, c.section, c.text, d.embedding_model, c.embedding
+        `SELECT c.id, c.document_id, d.name, c.chunk_index, c.section, c.text, d.embedding_model, c.embedding
          FROM chunks c JOIN documents d ON d.id = c.document_id
          WHERE d.status = 'processed' AND d.embedding_model IS NOT NULL`,
       )
@@ -174,6 +176,7 @@ export class VectorStore implements OnModuleDestroy {
         id: r.id as string,
         documentId: r.document_id as string,
         documentName: r.name as string,
+        index: r.chunk_index as number,
         section: (r.section as string | null) ?? null,
         text: r.text as string,
         embeddingModel: r.embedding_model as string,

@@ -2,7 +2,9 @@ import { extractCitedIds } from './citations';
 
 describe('extractCitedIds', () => {
   it('finds single and adjacent citations', () => {
-    expect([...extractCitedIds('A [1]. B [2][3].', 5)].sort()).toEqual([1, 2, 3]);
+    expect([...extractCitedIds('A [1]. B [2][3].', 5)].sort()).toEqual([
+      1, 2, 3,
+    ]);
   });
 
   it('drops numbers outside 1..max', () => {

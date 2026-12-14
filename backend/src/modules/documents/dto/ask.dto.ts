@@ -62,7 +62,15 @@ export interface AskSource {
   snippet: string;
 }
 
+/** What went into the prompt, and what was left out and why. */
+export interface AskContextInfo {
+  included: number;
+  estimatedTokens: number;
+  dropped: { lowScore: number; duplicate: number; overBudget: number };
+}
+
 export interface AskAnswer {
   answer: string;
   sources: AskSource[];
+  context?: AskContextInfo;
 }

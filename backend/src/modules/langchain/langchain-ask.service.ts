@@ -24,6 +24,8 @@ import { ConfigService } from '@nestjs/config';
 import { extractCitedIds } from '../documents/citations';
 import { AskAnswer, HistoryMessageDto } from '../documents/dto/ask.dto';
 import { VectorStore } from '../documents/vector.store';
+import { LangChainLogHandler } from '../llm-log/langchain-log.handler';
+import { LlmLogStore } from '../llm-log/llm-log.store';
 import { embeddingsFor } from './embeddings';
 import { StoreRetriever } from './store.retriever';
 
@@ -55,6 +57,7 @@ export class LangChainAskService {
   constructor(
     private readonly store: VectorStore,
     private readonly config: ConfigService,
+    private readonly logs?: LlmLogStore,
   ) {}
 
   /** Overridable in tests. */
@@ -63,6 +66,7 @@ export class LangChainAskService {
       model,
       maxTokens,
       apiKey: this.config.get<string>('ANTHROPIC_API_KEY'),
+      callbacks: this.logs ? [new LangChainLogHandler(this.logs)] : [],
     });
   }
 

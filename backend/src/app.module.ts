@@ -7,11 +7,13 @@ import { ClaudeModule } from './modules/claude/claude.module';
 import { DocumentsModule } from './modules/documents/documents.module';
 import { ImagesModule } from './modules/images/images.module';
 import { LangChainModule } from './modules/langchain/langchain.module';
+import { LlmLogModule } from './modules/llm-log/llm-log.module';
 import { RagModule } from './modules/rag/rag.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, load: [appConfig] }),
+    LlmLogModule,
     ClaudeModule,
     AgentModule,
     RagModule,

@@ -60,5 +60,26 @@ export interface HistoryMessage {
   content: string;
 }
 
-export const askDocuments = (question: string, history: HistoryMessage[] = []) =>
-  api.post<AskAnswer>('/documents/ask', { question, history }).then((r) => r.data);
+/** Narrows a search. Different fields are ANDed, values within a field are ORed. */
+export interface AskFilter {
+  documentIds?: string[];
+  participantIds?: string[];
+  assessments?: string[];
+  sections?: string[];
+}
+
+export interface FilterOptions {
+  documents: { id: string; name: string }[];
+  participants: { id: string; name: string }[];
+  assessments: string[];
+  sections: string[];
+}
+
+export const getFilterOptions = () =>
+  api.get<FilterOptions>('/documents/filters').then((r) => r.data);
+
+export const askDocuments = (
+  question: string,
+  history: HistoryMessage[] = [],
+  filter?: AskFilter,
+) => api.post<AskAnswer>('/documents/ask', { question, history, filter }).then((r) => r.data);

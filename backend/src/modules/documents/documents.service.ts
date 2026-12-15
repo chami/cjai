@@ -2,12 +2,13 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  OnModuleInit,
   PayloadTooLargeException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PDFParse } from 'pdf-parse';
 import { Chunk, structureChunks, textChunks } from '../chunking/chunkers';
-import { parseReport } from '../chunking/report-parser';
+import { parseReport, ReportMeta } from '../chunking/report-parser';
 import { EmbeddingsService } from './embeddings.service';
 import { ChunkRow, DocumentRow, VectorStore } from './vector.store';
 
@@ -19,7 +20,7 @@ const TEXT_EXT = new Set(['txt', 'md', 'csv', 'json', 'log', 'xml', 'html']);
 const SUPPORTED = [...TEXT_EXT, 'pdf'];
 
 @Injectable()
-export class DocumentsService {
+export class DocumentsService implements OnModuleInit {
   constructor(
     private readonly store: VectorStore,
     private readonly embeddings: EmbeddingsService,
@@ -86,8 +87,13 @@ export class DocumentsService {
     // 2. Chunk and 3. Embed
     let chunks: ChunkRow[] = [];
     if (doc.status === 'processed' && fullText) {
-      const { pieces, strategy } = this.chunk(fullText, doc.id);
+      const { pieces, strategy, meta } = this.chunk(fullText, doc.id);
       doc.chunkStrategy = strategy;
+      if (meta) {
+        doc.participantId = meta.participantId;
+        doc.participantName = meta.participantName;
+        doc.assessment = meta.assessment;
+      }
       try {
         const vectors = await this.embeddings.embed(
           pieces.map((p) => p.text),
@@ -122,13 +128,37 @@ export class DocumentsService {
   private chunk(
     text: string,
     docId: string,
-  ): { pieces: Chunk[]; strategy: 'sections' | 'sentences' } {
+  ): {
+    pieces: Chunk[];
+    strategy: 'sections' | 'sentences';
+    /** Participant details, for reports only. */
+    meta?: ReportMeta;
+  } {
     const report = parseReport(text, undefined, {
       scoreSummaryAsSection: true,
     });
     if (report.sections.length >= 3 && report.meta.participantId !== 'unknown')
-      return { pieces: structureChunks(report, docId), strategy: 'sections' };
+      return {
+        pieces: structureChunks(report, docId),
+        strategy: 'sections',
+        meta: report.meta,
+      };
     return { pieces: textChunks(text, docId), strategy: 'sentences' };
+  }
+
+  /**
+   * Reports saved before participant details were kept have none. Read them
+   * again from the stored text; the chunks and embeddings are untouched.
+   */
+  onModuleInit() {
+    for (const { id, text } of this.store.documentsMissingParticipant()) {
+      const { meta } = parseReport(text);
+      if (meta.participantId !== 'unknown') this.store.setParticipant(id, meta);
+    }
+  }
+
+  filterOptions() {
+    return this.store.filterOptions();
   }
 
   private async extractPdf(data: Buffer): Promise<string> {

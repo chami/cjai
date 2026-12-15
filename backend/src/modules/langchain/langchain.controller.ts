@@ -15,6 +15,6 @@ export class LangChainController {
       'Answer a question from the uploaded documents (LangChain RAG chain)',
   })
   post(@Body() body: AskDocumentsDto) {
-    return this.ask.ask(body.question, body.topK, body.history);
+    return this.ask.ask(body.question, body.topK, body.history, body.filter);
   }
 }

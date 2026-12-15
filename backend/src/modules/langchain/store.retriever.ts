@@ -2,13 +2,18 @@ import { Document } from '@langchain/core/documents';
 import { Embeddings } from '@langchain/core/embeddings';
 import { BaseRetriever, BaseRetrieverInput } from '@langchain/core/retrievers';
 import { cosine } from '../documents/ask.service';
-import { SearchableChunk, VectorStore } from '../documents/vector.store';
+import {
+  AskFilter,
+  SearchableChunk,
+  VectorStore,
+} from '../documents/vector.store';
 
 export interface StoreRetrieverInput extends BaseRetrieverInput {
   store: VectorStore;
   /** Returns the LangChain embeddings for a stored "provider:model" id. */
   embeddingsFor: (modelId: string) => Embeddings;
   k: number;
+  filter?: AskFilter;
 }
 
 /**
@@ -23,17 +28,19 @@ export class StoreRetriever extends BaseRetriever {
   private readonly store: VectorStore;
   private readonly embeddingsFor: (modelId: string) => Embeddings;
   private readonly k: number;
+  private readonly filter?: AskFilter;
 
   constructor(input: StoreRetrieverInput) {
     super(input);
     this.store = input.store;
     this.embeddingsFor = input.embeddingsFor;
     this.k = input.k;
+    this.filter = input.filter;
   }
 
   async _getRelevantDocuments(query: string): Promise<Document[]> {
     const byModel = new Map<string, SearchableChunk[]>();
-    for (const c of this.store.searchableChunks())
+    for (const c of this.store.searchableChunks(this.filter))
       byModel.set(c.embeddingModel, [
         ...(byModel.get(c.embeddingModel) ?? []),
         c,

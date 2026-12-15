@@ -21,9 +21,7 @@ function Detail({ log }: { log: LlmLog }) {
       ))}
       <section>
         <h3 className='mb-1 font-semibold uppercase text-gray-500'>response</h3>
-        <pre className='whitespace-pre-wrap rounded bg-blue-50 p-2'>
-          {log.response ?? '(none)'}
-        </pre>
+        <pre className='whitespace-pre-wrap rounded bg-blue-50 p-2'>{log.response ?? '(none)'}</pre>
       </section>
       {log.error && <p className='text-red-600'>Error: {log.error}</p>}
     </div>

@@ -95,6 +95,55 @@ describe('AskService', () => {
     );
   });
 
+  it('only searches chunks that match the filter', async () => {
+    const { svc, store, create } = setup();
+    const withParticipant = (id: string, name: string, pid: string) => ({
+      ...doc(id, name),
+      participantId: pid,
+      participantName: pid,
+      assessment: 'A',
+    });
+    store.save(withParticipant('1', 'avery.pdf', 'P-1'), 'a', [
+      {
+        id: 'a',
+        index: 0,
+        text: 'Avery text.',
+        embedding: Float32Array.from([1, 0]),
+      },
+    ]);
+    store.save(withParticipant('2', 'rowan.pdf', 'P-2'), 'r', [
+      {
+        id: 'b',
+        index: 0,
+        text: 'Rowan text.',
+        embedding: Float32Array.from([1, 0]),
+      },
+    ]);
+
+    const r = await svc.ask('q', 5, [], { participantIds: ['P-2'] });
+    expect(r.sources.map((s) => s.document)).toEqual(['rowan.pdf']);
+    const prompt = (
+      create.mock.calls[0] as unknown as [{ messages: { content: string }[] }]
+    )[0].messages[0].content;
+    expect(prompt).not.toContain('Avery text.');
+  });
+
+  it('says nothing matched, without calling Claude, when the filter excludes everything', async () => {
+    const { svc, store, create } = setup();
+    store.save(doc('1', 'cats.txt'), 'cats', [
+      {
+        id: 'a',
+        index: 0,
+        text: 'Cats purr.',
+        embedding: Float32Array.from([1, 0]),
+      },
+    ]);
+    const r = await svc.ask('q', 5, [], { participantIds: ['nobody'] });
+    expect(r.answer).toMatch(/no passages match the selected filters/);
+    expect(r.sources).toEqual([]);
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('leaves a duplicate chunk (same file uploaded twice) out of the prompt', async () => {
     const { svc, store, create } = setup('Answer [1]');
     const chunk = (id: string) => ({

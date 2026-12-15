@@ -25,6 +25,36 @@ export class HistoryMessageDto {
   content: string;
 }
 
+export class AskFilterDto {
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  documentIds?: string[];
+
+  @ApiPropertyOptional({ type: [String], example: ['P-1001'] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  participantIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  assessments?: string[];
+
+  @ApiPropertyOptional({ type: [String], example: ['Development Areas'] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  sections?: string[];
+}
+
 export class AskDocumentsDto {
   @ApiProperty({ example: "What are Avery Quinlan's development areas?" })
   @IsString()
@@ -49,6 +79,16 @@ export class AskDocumentsDto {
   @ValidateNested({ each: true })
   @Type(() => HistoryMessageDto)
   history?: HistoryMessageDto[];
+
+  @ApiPropertyOptional({
+    type: AskFilterDto,
+    description:
+      'Only search these documents, participants, assessments or sections',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AskFilterDto)
+  filter?: AskFilterDto;
 }
 
 export interface AskSource {

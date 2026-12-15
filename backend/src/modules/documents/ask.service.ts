@@ -11,7 +11,11 @@ import { assembleContext } from './context-assembly';
 import { AskAnswer, AskSource, HistoryMessageDto } from './dto/ask.dto';
 import { EmbeddingsService } from './embeddings.service';
 import { RerankService } from './rerank.service';
-import { SearchableChunk, VectorStore } from './vector.store';
+import { AskFilter, SearchableChunk, VectorStore } from './vector.store';
+
+/** True when the filter restricts anything. */
+export const hasFilter = (f?: AskFilter): boolean =>
+  !!f && Object.values(f).some((v) => v?.length);
 
 const SYSTEM = `You answer questions using ONLY the provided context chunks.
 - Cite the chunks you used like [1] or [2][3], using the numbers in the context. Put a citation right after each factual claim, and never cite a chunk you did not use.
@@ -64,6 +68,7 @@ export class AskService {
     question: string,
     topK = 5,
     history: HistoryMessageDto[] = [],
+    filter?: AskFilter,
   ): Promise<AskAnswer> {
     const turns = this.cleanHistory(history);
 
@@ -75,12 +80,14 @@ export class AskService {
     let hits = await this.retrieve(
       query,
       rerank ? Math.max(topK * 4, 20) : topK * 3,
+      filter,
     );
 
     if (hits.length === 0)
       return {
-        answer:
-          "I don't know: no documents have been uploaded and embedded yet.",
+        answer: hasFilter(filter)
+          ? "I don't know: no passages match the selected filters."
+          : "I don't know: no documents have been uploaded and embedded yet.",
         sources: [],
       };
 
@@ -199,8 +206,8 @@ export class AskService {
    * models are not comparable. So embed the question once per model in use and
    * score each model's chunks against the matching query vector.
    */
-  private async retrieve(question: string, topK: number) {
-    const chunks = this.store.searchableChunks();
+  private async retrieve(question: string, topK: number, filter?: AskFilter) {
+    const chunks = this.store.searchableChunks(filter);
     const byModel = new Map<string, SearchableChunk[]>();
     for (const c of chunks)
       byModel.set(c.embeddingModel, [

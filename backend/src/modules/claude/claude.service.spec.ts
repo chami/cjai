@@ -104,11 +104,7 @@ describe('ClaudeService', () => {
   });
 
   it('runs a requested tool, continues, and sums usage across turns', async () => {
-    const turn = (
-      stop_reason: string,
-      content: unknown[],
-      text?: string,
-    ) => ({
+    const turn = (stop_reason: string, content: unknown[], text?: string) => ({
       async *[Symbol.asyncIterator]() {
         if (text) {
           yield {

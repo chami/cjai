@@ -29,7 +29,7 @@ export class DocumentsController {
     summary: 'Answer a question from the uploaded documents (RAG)',
   })
   ask(@Body() body: AskDocumentsDto) {
-    return this.asker.ask(body.question, body.topK, body.history);
+    return this.asker.ask(body.question, body.topK, body.history, body.filter);
   }
 
   @Post('upload')
@@ -52,6 +52,14 @@ export class DocumentsController {
   @ApiOperation({ summary: 'Embedding models (Ollama and Voyage AI)' })
   models() {
     return this.documents.models();
+  }
+
+  @Get('filters')
+  @ApiOperation({
+    summary: 'Values the ask endpoints can filter on (participant, section...)',
+  })
+  filters() {
+    return this.documents.filterOptions();
   }
 
   @Get()

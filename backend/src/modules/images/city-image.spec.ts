@@ -16,7 +16,8 @@ describe('generateCityImage', () => {
     const png = Buffer.from('fake-png-bytes');
     const fetchMock = jest.fn().mockResolvedValue({
       ok: true,
-      json: () => Promise.resolve({ data: [{ b64_json: png.toString('base64') }] }),
+      json: () =>
+        Promise.resolve({ data: [{ b64_json: png.toString('base64') }] }),
     });
     global.fetch = fetchMock as unknown as typeof fetch;
 
@@ -25,7 +26,9 @@ describe('generateCityImage', () => {
     expect(out.city).toBe('Colombo');
     expect(out.imageUrl).toMatch(/^\/images\/[0-9a-f-]{36}$/);
     expect(getImage(out.imageUrl.split('/').pop())).toEqual(png);
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).prompt).toContain('Colombo');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).prompt).toContain(
+      'Colombo',
+    );
   });
 
   it('fails clearly when the key is missing', async () => {
@@ -40,7 +43,9 @@ describe('generateCityImage', () => {
       ok: false,
       status: 429,
       json: () =>
-        Promise.resolve({ error: { message: 'You exceeded your current quota' } }),
+        Promise.resolve({
+          error: { message: 'You exceeded your current quota' },
+        }),
     }) as unknown as typeof fetch;
     await expect(generateCityImage('Paris')).rejects.toThrow(
       /HTTP 429: You exceeded your current quota/,

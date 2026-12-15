@@ -21,9 +21,10 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { hasFilter } from '../documents/ask.service';
 import { extractCitedIds } from '../documents/citations';
 import { AskAnswer, HistoryMessageDto } from '../documents/dto/ask.dto';
-import { VectorStore } from '../documents/vector.store';
+import { AskFilter, VectorStore } from '../documents/vector.store';
 import { LangChainLogHandler } from '../llm-log/langchain-log.handler';
 import { LlmLogStore } from '../llm-log/llm-log.store';
 import { embeddingsFor } from './embeddings';
@@ -84,17 +85,19 @@ export class LangChainAskService {
     question: string,
     topK = 5,
     history: HistoryMessageDto[] = [],
+    filter?: AskFilter,
   ): Promise<LangChainAnswer> {
-    if (this.store.searchableChunks().length === 0)
+    if (this.store.searchableChunks(filter).length === 0)
       return {
-        answer:
-          "I don't know: no documents have been uploaded and embedded yet.",
+        answer: hasFilter(filter)
+          ? "I don't know: no passages match the selected filters."
+          : "I don't know: no documents have been uploaded and embedded yet.",
         sources: [],
         query: question,
       };
 
     try {
-      const chain = this.buildChain(topK);
+      const chain = this.buildChain(topK, filter);
       const out = await chain.invoke({
         question,
         history: this.toMessages(history),
@@ -128,7 +131,7 @@ export class LangChainAskService {
    *    -> prompt | Claude | parser
    *    -> { answer, query, docs }
    */
-  private buildChain(topK: number) {
+  private buildChain(topK: number, filter?: AskFilter) {
     const model =
       this.config.get<string>('ANTHROPIC_MODEL') ?? 'claude-opus-5-5';
     const rewriteModel =
@@ -155,6 +158,7 @@ export class LangChainAskService {
       store: this.store,
       embeddingsFor: (id) => this.embeddings(id),
       k: topK,
+      filter,
     });
 
     const answerPrompt = ChatPromptTemplate.fromMessages([

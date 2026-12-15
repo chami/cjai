@@ -1,4 +1,7 @@
-import { AskAnswer, HistoryMessage } from '@/services/documents';
+import FilterBar from '@/components/FilterBar';
+import { describeFilter } from '@/components/filter-utils';
+import { AskAnswer, AskFilter, getFilterOptions, HistoryMessage } from '@/services/documents';
+import { useQuery } from '@tanstack/react-query';
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 
 interface Message {
@@ -7,6 +10,8 @@ interface Message {
   text: string;
   sources?: AskAnswer['sources'];
   query?: string;
+  /** Human-readable filter the question was asked with, if any. */
+  filterLabel?: string;
   error?: boolean;
 }
 
@@ -19,6 +24,7 @@ const SUGGESTIONS = [
 export type AskFn = (
   question: string,
   history: HistoryMessage[],
+  filter?: AskFilter,
 ) => Promise<AskAnswer & { query?: string }>;
 
 /** Turns [1] / [2][3] in an answer into clickable markers. */
@@ -136,6 +142,12 @@ export default function AskChat({
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
+  const [filter, setFilter] = useState<AskFilter>({});
+  const options = useQuery({
+    queryKey: ['filter-options'],
+    queryFn: getFilterOptions,
+    retry: false,
+  });
   const bottomRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(1);
   // Message whose sources panel is open, and the source currently highlighted.
@@ -170,10 +182,18 @@ export default function AskChat({
       const history = messages
         .filter((m) => !m.error)
         .map((m) => ({ role: m.role, content: m.text }));
-      const { answer, sources, query } = await ask(q, history);
+      const { answer, sources, query } = await ask(q, history, filter);
+      const filterLabel = options.data ? describeFilter(filter, options.data) : '';
       setMessages((m) => [
         ...m,
-        { id: nextId.current++, role: 'assistant', text: answer, sources, query },
+        {
+          id: nextId.current++,
+          role: 'assistant',
+          text: answer,
+          sources,
+          query,
+          filterLabel: filterLabel || undefined,
+        },
       ]);
     } catch (e) {
       const msg =
@@ -252,6 +272,9 @@ export default function AskChat({
                   )}
                 </div>
                 {m.query && <p className='mt-1 text-xs text-gray-400'>Searched for: {m.query}</p>}
+                {m.filterLabel && (
+                  <p className='text-xs text-gray-400'>Filtered to: {m.filterLabel}</p>
+                )}
                 {m.sources && m.sources.length > 0 && (
                   <SourcesPanel
                     msgId={m.id}
@@ -277,6 +300,11 @@ export default function AskChat({
       </div>
 
       <form onSubmit={onSubmit} className='border-t bg-white px-8 py-4'>
+        {options.data && (
+          <div className='mx-auto mb-3 max-w-3xl'>
+            <FilterBar options={options.data} value={filter} onChange={setFilter} />
+          </div>
+        )}
         <div className='mx-auto flex max-w-3xl items-end gap-2'>
           <textarea
             aria-label='Ask a question'

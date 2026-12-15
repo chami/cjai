@@ -9,7 +9,8 @@ const PRESETS: { label: string; prompt: string }[] = [
   { label: 'Default (no system prompt)', prompt: '' },
   {
     label: 'Air line booking assistant',
-    prompt: 'You are a helpful assistant. You are an expert in air line booking and travel. If you dont know the answer, say so and do not make up an answer.',
+    prompt:
+      'You are a helpful assistant. You are an expert in air line booking and travel. If you dont know the answer, say so and do not make up an answer.',
   },
   {
     label: 'Concise assistant',

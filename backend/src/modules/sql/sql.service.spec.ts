@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { seedAssessmentDatabase } from '../assessment-data/seed';
 import { LlmLogStore } from '../llm-log/llm-log.store';
 import { AssessmentDbSource } from './assessment-db.source';
+import { QueryRunner, QueryTimeoutError } from './query-runner';
+import { runQuery, scopeToClient } from './scoped-db';
 import { MAX_ATTEMPTS, SqlService } from './sql.service';
 
 const toolUse = (name: string, input: object, id = 'tu_1') => ({
@@ -14,12 +16,24 @@ const toolUse = (name: string, input: object, id = 'tu_1') => ({
 const submit = (sql: string, id?: string) =>
   toolUse('submit_query', { sql, explanation: 'What it returns.' }, id);
 
-/** What AssessmentDbSource.open() gives: a new connection per question. */
-const fresh = () => {
-  const db = new DatabaseSync(':memory:');
-  seedAssessmentDatabase(db);
-  return db;
-};
+/**
+ * Stands in for QueryRunner without a worker thread or a file: same
+ * lock-down, on a fresh in-memory copy. query-runner.spec.ts tests the worker.
+ */
+const inMemoryRunner = {
+  run: (sql: string, clientId: string, maxRows: number) => {
+    const db = new DatabaseSync(':memory:');
+    seedAssessmentDatabase(db);
+    try {
+      scopeToClient(db, clientId);
+      return Promise.resolve(runQuery(db, sql, clientId, maxRows));
+    } catch (e) {
+      return Promise.reject(e);
+    } finally {
+      db.close();
+    }
+  },
+} as unknown as QueryRunner;
 
 describe('SqlService', () => {
   let source: DatabaseSync;
@@ -36,7 +50,8 @@ describe('SqlService', () => {
     create = jest.fn();
     service = new SqlService(
       { messages: { create } } as unknown as Anthropic,
-      { get: () => source, open: fresh } as unknown as AssessmentDbSource,
+      { get: () => source } as unknown as AssessmentDbSource,
+      inMemoryRunner,
       new ConfigService({}),
     );
   });
@@ -144,6 +159,35 @@ describe('SqlService', () => {
     expect(r.rows).toEqual([{ n: 14 }]); // not all 41
   });
 
+  it('sends a timed-out query back to Claude', async () => {
+    const runner = {
+      run: jest
+        .fn()
+        .mockRejectedValueOnce(new QueryTimeoutError(5000))
+        .mockImplementation(inMemoryRunner.run.bind(inMemoryRunner)),
+    } as unknown as QueryRunner;
+    const svc = new SqlService(
+      { messages: { create } } as unknown as Anthropic,
+      { get: () => source } as unknown as AssessmentDbSource,
+      runner,
+      new ConfigService({}),
+    );
+    create
+      .mockResolvedValueOnce(
+        submit(
+          'SELECT COUNT(*) AS n FROM scores a, scores b WHERE a.client_id = :clientKey AND b.client_id = :clientKey',
+        ),
+      )
+      .mockResolvedValueOnce(
+        submit('SELECT COUNT(*) AS n FROM scores WHERE client_id = :clientKey'),
+      );
+    const r = await svc.ask('How many scores?', 'C-01');
+    expect(r).toMatchObject({ status: 'answered', attempts: 2 });
+    expect(create.mock.calls[1][0].messages[2].content[0].content).toMatch(
+      /took longer than 5 s and was stopped/,
+    );
+  });
+
   it('gives up after MAX_ATTEMPTS', async () => {
     create.mockResolvedValue(submit('DROP TABLE scores'));
     const r = await service.ask('Break it', 'C-01');
@@ -211,7 +255,8 @@ describe('SqlService', () => {
     } as unknown as ConfigService);
     const logged = new SqlService(
       { messages: { create } } as unknown as Anthropic,
-      { get: () => source, open: fresh } as unknown as AssessmentDbSource,
+      { get: () => source } as unknown as AssessmentDbSource,
+      inMemoryRunner,
       new ConfigService({}),
       logs,
     );

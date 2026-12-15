@@ -12,7 +12,7 @@ import { LlmLogStore } from '../llm-log/llm-log.store';
 import { AssessmentDbSource } from './assessment-db.source';
 import { SqlAnswer, SqlClient } from './dto/sql.dto';
 import { SQL_TOOLS, SYSTEM_PROMPT } from './prompt';
-import { runQuery, scopeToClient } from './scoped-db';
+import { QueryRunner } from './query-runner';
 import { checkClientFilter, checkSql } from './sql-guard';
 
 /** Claude calls per question: the first try plus up to two fixes. */
@@ -21,9 +21,11 @@ export const MAX_ROWS = 100;
 
 /**
  * Natural language to SQL over the assessment tables:
- * question → Claude writes SQL filtered by :clientKey → check → run with the
- * client id bound, on a read-only connection locked to the client → rows. If the SQL is rejected or fails, the error goes back
- * to Claude to fix (up to MAX_ATTEMPTS calls).
+ * question → Claude writes SQL filtered by :clientKey → check → run in a
+ * worker thread with the client id bound, read-only, locked to the client and
+ * stopped after a time limit (QueryRunner) → rows. If the SQL is rejected,
+ * fails or times out, the error goes back to Claude to fix (up to
+ * MAX_ATTEMPTS calls).
  */
 @Injectable()
 export class SqlService {
@@ -33,6 +35,7 @@ export class SqlService {
   constructor(
     private readonly client: Anthropic,
     private readonly source: AssessmentDbSource,
+    private readonly runner: QueryRunner,
     config: ConfigService,
     @Optional() private readonly logs?: LlmLogStore,
   ) {
@@ -57,9 +60,6 @@ export class SqlService {
       .get(clientId);
     if (!known) throw new NotFoundException(`Unknown client "${clientId}"`);
 
-    // A fresh connection per question, locked to this client.
-    const db = this.source.open();
-    scopeToClient(db, clientId);
     const answer: SqlAnswer = {
       question,
       clientId,
@@ -74,99 +74,98 @@ export class SqlService {
       { role: 'user', content: question },
     ];
 
-    try {
-      while (answer.attempts < MAX_ATTEMPTS) {
-        answer.attempts++;
-        const res = await this.callClaude(messages);
-        const call = res.content.find(
-          (b): b is Anthropic.ToolUseBlock => b.type === 'tool_use',
+    while (answer.attempts < MAX_ATTEMPTS) {
+      answer.attempts++;
+      const res = await this.callClaude(messages);
+      const call = res.content.find(
+        (b): b is Anthropic.ToolUseBlock => b.type === 'tool_use',
+      );
+      if (!call) {
+        // Replied in prose instead of calling a tool: ask again.
+        answer.reason = 'Claude did not return a query.';
+        messages.push(
+          { role: 'assistant', content: res.content },
+          {
+            role: 'user',
+            content: 'Answer by calling submit_query or cannot_answer.',
+          },
         );
-        if (!call) {
-          // Replied in prose instead of calling a tool: ask again.
-          answer.reason = 'Claude did not return a query.';
-          messages.push(
-            { role: 'assistant', content: res.content },
-            {
-              role: 'user',
-              content: 'Answer by calling submit_query or cannot_answer.',
-            },
-          );
-          continue;
-        }
-
-        if (call.name === 'cannot_answer') {
-          const input = call.input as { reason?: string };
-          return {
-            ...answer,
-            status: 'cannot_answer',
-            reason: input.reason ?? 'This data cannot answer the question.',
-          };
-        }
-
-        const input = call.input as { sql?: string; explanation?: string };
-        answer.sql = input.sql ?? '';
-        answer.explanation = input.explanation;
-        try {
-          const submitted = answer.sql;
-          const run = async () => {
-            const sql = checkSql(submitted);
-            checkClientFilter(sql);
-            return { sql, ...runQuery(db, sql, clientId, MAX_ROWS) };
-          };
-          // Logged as a tool call: the SQL in, the rows (or the error) out.
-          const { sql, ...result } = this.logs
-            ? await this.logs.track(
-                {
-                  kind: 'tool',
-                  model: 'submit_query',
-                  messages: [
-                    { role: 'client', content: clientId },
-                    { role: 'sql', content: submitted },
-                  ],
-                },
-                run,
-                (r) => ({
-                  response:
-                    `${r.rows.length} row(s)${r.truncated ? ' (truncated)' : ''}\n` +
-                    JSON.stringify(r.rows.slice(0, 20), null, 2),
-                }),
-              )
-            : await run();
-          this.logger.debug(
-            `answered in ${answer.attempts} attempt(s): ${result.rows.length} rows`,
-          );
-          return {
-            ...answer,
-            sql,
-            status: 'answered',
-            reason: undefined,
-            ...result,
-            rowCount: result.rows.length,
-          };
-        } catch (e) {
-          // Show Claude what went wrong so it can write a corrected query.
-          answer.reason = e instanceof Error ? e.message : String(e);
-          this.logger.debug(`attempt ${answer.attempts}: ${answer.reason}`);
-          messages.push(
-            { role: 'assistant', content: res.content },
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'tool_result',
-                  tool_use_id: call.id,
-                  is_error: true,
-                  content: `The query failed: ${answer.reason}\nFix it and call submit_query again.`,
-                },
-              ],
-            },
-          );
-        }
+        continue;
       }
-      return answer;
-    } finally {
-      db.close();
+
+      if (call.name === 'cannot_answer') {
+        const input = call.input as { reason?: string };
+        return {
+          ...answer,
+          status: 'cannot_answer',
+          reason: input.reason ?? 'This data cannot answer the question.',
+        };
+      }
+
+      const input = call.input as { sql?: string; explanation?: string };
+      answer.sql = input.sql ?? '';
+      answer.explanation = input.explanation;
+      try {
+        const submitted = answer.sql;
+        const run = async () => {
+          const sql = checkSql(submitted);
+          checkClientFilter(sql);
+          return {
+            sql,
+            ...(await this.runner.run(sql, clientId, MAX_ROWS)),
+          };
+        };
+        // Logged as a tool call: the SQL in, the rows (or the error) out.
+        const { sql, ...result } = this.logs
+          ? await this.logs.track(
+              {
+                kind: 'tool',
+                model: 'submit_query',
+                messages: [
+                  { role: 'client', content: clientId },
+                  { role: 'sql', content: submitted },
+                ],
+              },
+              run,
+              (r) => ({
+                response:
+                  `${r.rows.length} row(s)${r.truncated ? ' (truncated)' : ''}\n` +
+                  JSON.stringify(r.rows.slice(0, 20), null, 2),
+              }),
+            )
+          : await run();
+        this.logger.debug(
+          `answered in ${answer.attempts} attempt(s): ${result.rows.length} rows`,
+        );
+        return {
+          ...answer,
+          sql,
+          status: 'answered',
+          reason: undefined,
+          ...result,
+          rowCount: result.rows.length,
+        };
+      } catch (e) {
+        // Show Claude what went wrong so it can write a corrected query.
+        answer.reason = e instanceof Error ? e.message : String(e);
+        this.logger.debug(`attempt ${answer.attempts}: ${answer.reason}`);
+        messages.push(
+          { role: 'assistant', content: res.content },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: call.id,
+                is_error: true,
+                content: `The query failed: ${answer.reason}\nFix it and call submit_query again.`,
+              },
+            ],
+          },
+        );
+      }
     }
+    return answer;
   }
 
   private async callClaude(messages: Anthropic.MessageParam[]) {

@@ -4,15 +4,29 @@ import { mkdirSync } from 'fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname } from 'path';
 
+/**
+ * What was called: a chat model, a tool the app ran for a model, an
+ * embedding model, or a reranker.
+ */
+export type LlmCallKind = 'llm' | 'tool' | 'embedding' | 'rerank';
+
 export interface LlmLogInput {
+  /** Defaults to 'llm'. */
+  kind?: LlmCallKind;
+  /** Model name, or the tool name when kind is 'tool'. */
   model: string;
   /** System prompt, if the call had one. */
   system?: string | null;
   /** Every message sent to the model, in order. */
   messages: unknown;
   response?: string;
+  /** Input tokens billed at the normal rate (excludes cached tokens). */
   inputTokens?: number;
   outputTokens?: number;
+  /** Prompt tokens read from the prompt cache (billed at about 10%). */
+  cacheReadTokens?: number;
+  /** Prompt tokens written to the prompt cache (billed at about 125%). */
+  cacheWriteTokens?: number;
   durationMs: number;
   status: 'ok' | 'error';
   error?: string;
@@ -21,12 +35,15 @@ export interface LlmLogInput {
 export interface LlmLogEntry {
   id: number;
   createdAt: string;
+  kind: LlmCallKind;
   model: string;
   system: string | null;
   messages: unknown;
   response: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
   durationMs: number;
   status: 'ok' | 'error';
   error: string | null;
@@ -60,6 +77,21 @@ export class LlmLogStore implements OnModuleDestroy {
       );
       CREATE INDEX IF NOT EXISTS idx_llm_logs_created ON llm_logs(created_at);
     `);
+    // Columns added after the table existed. Older rows count as model calls
+    // with unknown cache usage.
+    const cols = this.db.prepare('PRAGMA table_info(llm_logs)').all() as {
+      name: string;
+    }[];
+    const added: [string, string][] = [
+      ['kind', "TEXT NOT NULL DEFAULT 'llm'"],
+      ['cache_read_tokens', 'INTEGER'],
+      ['cache_write_tokens', 'INTEGER'],
+    ];
+    for (const [name, type] of added) {
+      if (!cols.some((c) => c.name === name)) {
+        this.db.exec(`ALTER TABLE llm_logs ADD COLUMN ${name} ${type}`);
+      }
+    }
   }
 
   /** Never throws: a logging failure must not break the AI request. */
@@ -67,24 +99,70 @@ export class LlmLogStore implements OnModuleDestroy {
     try {
       this.db
         .prepare(
-          `INSERT INTO llm_logs (created_at, model, system, messages, response,
-             input_tokens, output_tokens, duration_ms, status, error)
-           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO llm_logs (created_at, kind, model, system, messages,
+             response, input_tokens, output_tokens, cache_read_tokens,
+             cache_write_tokens, duration_ms, status, error)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           new Date().toISOString(),
+          e.kind ?? 'llm',
           e.model,
           e.system ?? null,
           JSON.stringify(e.messages ?? []),
           e.response ?? null,
           e.inputTokens ?? null,
           e.outputTokens ?? null,
+          e.cacheReadTokens ?? null,
+          e.cacheWriteTokens ?? null,
           Math.round(e.durationMs),
           e.status,
           e.error ?? null,
         );
     } catch (err) {
       this.logger.warn(`Could not write LLM log: ${String(err)}`);
+    }
+  }
+
+  /**
+   * Runs `fn` and logs it as one call: the input, a summary of the result
+   * (from `describe`), how long it took, and any error. Returns or rethrows
+   * exactly what `fn` does, so wrapping a call never changes its behaviour.
+   */
+  async track<T>(
+    call: Pick<LlmLogInput, 'kind' | 'model' | 'system' | 'messages'>,
+    fn: () => Promise<T>,
+    describe: (
+      result: T,
+    ) => Pick<LlmLogInput, 'response' | 'inputTokens' | 'outputTokens'>,
+  ): Promise<T> {
+    const t0 = Date.now();
+    try {
+      const result = await fn();
+      let summary: Pick<
+        LlmLogInput,
+        'response' | 'inputTokens' | 'outputTokens'
+      > = {};
+      try {
+        summary = describe(result);
+      } catch {
+        // a bad summary must not fail the call
+      }
+      this.record({
+        ...call,
+        ...summary,
+        durationMs: Date.now() - t0,
+        status: 'ok',
+      });
+      return result;
+    } catch (e) {
+      this.record({
+        ...call,
+        durationMs: Date.now() - t0,
+        status: 'error',
+        error: e instanceof Error ? e.message : String(e),
+      });
+      throw e;
     }
   }
 
@@ -95,12 +173,15 @@ export class LlmLogStore implements OnModuleDestroy {
     return rows.map((r) => ({
       id: r.id as number,
       createdAt: r.created_at as string,
+      kind: (r.kind as LlmCallKind | null) ?? 'llm',
       model: r.model as string,
       system: (r.system as string | null) ?? null,
       messages: JSON.parse(r.messages as string) as unknown,
       response: (r.response as string | null) ?? null,
       inputTokens: (r.input_tokens as number | null) ?? null,
       outputTokens: (r.output_tokens as number | null) ?? null,
+      cacheReadTokens: (r.cache_read_tokens as number | null) ?? null,
+      cacheWriteTokens: (r.cache_write_tokens as number | null) ?? null,
       durationMs: r.duration_ms as number,
       status: r.status as LlmLogEntry['status'],
       error: (r.error as string | null) ?? null,

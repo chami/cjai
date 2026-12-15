@@ -3,9 +3,11 @@ import {
   BadGatewayException,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { LlmLogStore } from '../llm-log/llm-log.store';
 import { toolFuncs, tools } from './agent.tools';
 import { AgentResponseDto, ToolCallDto } from './dto/agent.dto';
 
@@ -21,6 +23,7 @@ export class AgentService {
   constructor(
     private readonly client: Anthropic,
     config: ConfigService,
+    @Optional() private readonly logs?: LlmLogStore,
   ) {
     this.model = config.get<string>('ANTHROPIC_MODEL') ?? 'claude-opus-5-5';
   }
@@ -61,7 +64,18 @@ export class AgentService {
           try {
             const fn = toolFuncs[block.name];
             if (!fn) throw new Error(`unknown tool ${block.name}`);
-            output = await fn(block.input);
+            const input = block.input as Record<string, unknown>;
+            output = this.logs
+              ? await this.logs.track(
+                  {
+                    kind: 'tool',
+                    model: block.name,
+                    messages: [{ role: 'input', content: input }],
+                  },
+                  async () => fn(input),
+                  (out) => ({ response: out }),
+                )
+              : await fn(input);
           } catch (e) {
             output = `Error: ${(e as Error).message}`; // let the model see it
             isError = true;

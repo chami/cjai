@@ -36,4 +36,84 @@ describe('LlmLogStore', () => {
     expect(store.list()).toEqual([]);
     store.onModuleDestroy();
   });
+
+  it('stores the call kind, defaulting to llm', () => {
+    const store = make();
+    store.record({ model: 'm', messages: [], durationMs: 1, status: 'ok' });
+    store.record({
+      kind: 'tool',
+      model: 'calculator',
+      messages: [],
+      durationMs: 1,
+      status: 'ok',
+    });
+    expect(store.list().map((l) => [l.kind, l.model])).toEqual([
+      ['tool', 'calculator'],
+      ['llm', 'm'],
+    ]);
+    store.onModuleDestroy();
+  });
+
+  it('track() logs the result and returns it unchanged', async () => {
+    const store = make();
+    const out = await store.track(
+      {
+        kind: 'tool',
+        model: 'calc',
+        messages: [{ role: 'input', content: '1+1' }],
+      },
+      () => Promise.resolve(2),
+      (n) => ({ response: String(n) }),
+    );
+    expect(out).toBe(2);
+    expect(store.list()[0]).toMatchObject({
+      kind: 'tool',
+      model: 'calc',
+      response: '2',
+      status: 'ok',
+    });
+    store.onModuleDestroy();
+  });
+
+  it('track() logs a failure and rethrows it', async () => {
+    const store = make();
+    await expect(
+      store.track(
+        { kind: 'embedding', model: 'e', messages: [] },
+        () => Promise.reject(new Error('down')),
+        () => ({}),
+      ),
+    ).rejects.toThrow('down');
+    expect(store.list()[0]).toMatchObject({
+      kind: 'embedding',
+      status: 'error',
+      error: 'down',
+    });
+    store.onModuleDestroy();
+  });
+});
+
+describe('LlmLogStore cache tokens', () => {
+  it('stores cache read and write tokens', () => {
+    const store = new LlmLogStore({
+      get: () => ':memory:',
+    } as unknown as ConfigService);
+    store.record({
+      model: 'm',
+      messages: [],
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 3000,
+      cacheWriteTokens: 0,
+      durationMs: 1,
+      status: 'ok',
+    });
+    expect(store.list()[0]).toMatchObject({
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 3000,
+      cacheWriteTokens: 0,
+    });
+    store.onModuleDestroy();
+  });
 });

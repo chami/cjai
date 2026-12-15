@@ -1,9 +1,12 @@
 import {
   BadGatewayException,
   Injectable,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { LlmLogStore } from '../llm-log/llm-log.store';
+import { describeVectors, previewTexts } from '../llm-log/preview';
 
 export interface ModelOption {
   /** "provider:model", the value sent to the upload endpoint. */
@@ -28,6 +31,12 @@ const VOYAGE_MODELS = [
   'voyage-law-2',
 ];
 const OLLAMA_BATCH = 32;
+
+/** Vectors plus the input tokens the provider reported, if it did. */
+interface Embedded {
+  vectors: Float32Array[];
+  tokens?: number;
+}
 const VOYAGE_BATCH = 128;
 
 /** Embeddings from Ollama (local) or Voyage AI (hosted). */
@@ -38,7 +47,10 @@ export class EmbeddingsService {
   private readonly ollamaUrl: string;
   private readonly voyageKey?: string;
 
-  constructor(config: ConfigService) {
+  constructor(
+    config: ConfigService,
+    @Optional() private readonly logs?: LlmLogStore,
+  ) {
     this.defaultModel =
       config.get<string>('EMBEDDING_DEFAULT_MODEL') ??
       `ollama:${config.get<string>('OLLAMA_EMBEDDING_MODEL') ?? 'nomic-embed-text'}`;
@@ -74,9 +86,21 @@ export class EmbeddingsService {
     modelId = this.defaultModel,
   ): Promise<Float32Array[]> {
     const { provider, name } = parseModelId(modelId);
-    return provider === 'voyage'
-      ? this.embedVoyage(texts, kind, name)
-      : this.embedOllama(texts, kind, name);
+    const run = () =>
+      provider === 'voyage'
+        ? this.embedVoyage(texts, kind, name)
+        : this.embedOllama(texts, kind, name);
+    if (!this.logs) return (await run()).vectors;
+    const { vectors } = await this.logs.track(
+      {
+        kind: 'embedding',
+        model: `${provider}:${name}`,
+        messages: previewTexts(kind, texts),
+      },
+      run,
+      (r) => ({ ...describeVectors(r.vectors), inputTokens: r.tokens }),
+    );
+    return vectors;
   }
 
   private async ollamaModels(): Promise<string[]> {
@@ -108,11 +132,12 @@ export class EmbeddingsService {
     texts: string[],
     kind: 'document' | 'query',
     model: string,
-  ): Promise<Float32Array[]> {
+  ): Promise<Embedded> {
     const prefix = model.startsWith('nomic-embed-text')
       ? `search_${kind}: `
       : '';
     const out: Float32Array[] = [];
+    let tokens: number | undefined;
     for (let i = 0; i < texts.length; i += OLLAMA_BATCH) {
       let res: Response;
       try {
@@ -135,20 +160,27 @@ export class EmbeddingsService {
           `Ollama embedding failed (${res.status})${hint}`,
         );
       }
-      const json = (await res.json()) as { embeddings: number[][] };
+      const json = (await res.json()) as {
+        embeddings: number[][];
+        prompt_eval_count?: number;
+      };
       json.embeddings.forEach((e) => out.push(Float32Array.from(e)));
+      if (json.prompt_eval_count !== undefined) {
+        tokens = (tokens ?? 0) + json.prompt_eval_count;
+      }
     }
-    return out;
+    return { vectors: out, tokens };
   }
 
   private async embedVoyage(
     texts: string[],
     kind: 'document' | 'query',
     model: string,
-  ): Promise<Float32Array[]> {
+  ): Promise<Embedded> {
     if (!this.voyageKey)
       throw new ServiceUnavailableException('VOYAGE_API_KEY is not configured');
     const out: Float32Array[] = [];
+    let tokens: number | undefined;
     for (let i = 0; i < texts.length; i += VOYAGE_BATCH) {
       let res: Response;
       try {
@@ -176,12 +208,16 @@ export class EmbeddingsService {
       }
       const json = (await res.json()) as {
         data: { index: number; embedding: number[] }[];
+        usage?: { total_tokens?: number };
       };
       json.data
         .sort((a, b) => a.index - b.index)
         .forEach((d) => out.push(Float32Array.from(d.embedding)));
+      if (json.usage?.total_tokens !== undefined) {
+        tokens = (tokens ?? 0) + json.usage.total_tokens;
+      }
     }
-    return out;
+    return { vectors: out, tokens };
   }
 }
 

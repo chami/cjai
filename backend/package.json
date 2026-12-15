@@ -17,7 +17,8 @@
     "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "reports:generate": "ts-node --transpile-only scripts/generate-reports.ts",
-    "chunk:compare": "ts-node --transpile-only scripts/compare-chunking.ts"
+    "chunk:compare": "ts-node --transpile-only scripts/compare-chunking.ts",
+    "db:seed": "ts-node --transpile-only scripts/seed-assessments.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.6.0",

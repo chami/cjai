@@ -5,15 +5,22 @@ export interface LogMessage {
   content: unknown;
 }
 
+/** llm: a chat model; tool: a tool the app ran for the model. */
+export type LlmCallKind = 'llm' | 'tool' | 'embedding' | 'rerank';
+
 export interface LlmLog {
   id: number;
   createdAt: string;
+  kind: LlmCallKind;
   model: string;
   system: string | null;
   messages: LogMessage[];
   response: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  /** Prompt tokens read from / written to Claude's prompt cache. */
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
   durationMs: number;
   status: 'ok' | 'error';
   error: string | null;

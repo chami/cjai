@@ -1,8 +1,58 @@
-import { clearLogs, deleteLog, listLogs, LlmLog } from '@/services/logs';
+import { clearLogs, deleteLog, listLogs, LlmCallKind, LlmLog } from '@/services/logs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useState } from 'react';
 
 const asText = (c: unknown) => (typeof c === 'string' ? c : JSON.stringify(c, null, 2));
+
+const KINDS: { kind: LlmCallKind; label: string; badge: string }[] = [
+  { kind: 'llm', label: 'Model', badge: 'bg-blue-50 text-blue-700' },
+  { kind: 'tool', label: 'Tool', badge: 'bg-amber-50 text-amber-700' },
+  { kind: 'embedding', label: 'Embedding', badge: 'bg-violet-50 text-violet-700' },
+  { kind: 'rerank', label: 'Rerank', badge: 'bg-teal-50 text-teal-700' },
+];
+const fmt = (n: number) => n.toLocaleString();
+
+/** Tokens for one call: "in / out", plus cache use when there was any. */
+function Tokens({ log }: { log: LlmLog }) {
+  const { inputTokens: i, outputTokens: o, cacheReadTokens: r, cacheWriteTokens: w } = log;
+  if (i == null && o == null && !r && !w) return <span className='text-gray-400'>-</span>;
+  return (
+    <>
+      {i != null ? fmt(i) : '-'} / {o != null ? fmt(o) : '-'}
+      {(!!r || !!w) && (
+        <div className='text-xs text-gray-500'>
+          {!!r && `${fmt(r)} cached`}
+          {!!r && !!w && ' · '}
+          {!!w && `${fmt(w)} to cache`}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Token totals for the calls currently shown. */
+function Totals({ logs }: { logs: LlmLog[] }) {
+  const sum = (pick: (l: LlmLog) => number | null) => logs.reduce((n, l) => n + (pick(l) ?? 0), 0);
+  const items = [
+    ['Calls', logs.length],
+    ['Input tokens', sum((l) => l.inputTokens)],
+    ['Output tokens', sum((l) => l.outputTokens)],
+    ['Cache read', sum((l) => l.cacheReadTokens)],
+    ['Cache write', sum((l) => l.cacheWriteTokens)],
+  ] as const;
+  return (
+    <dl className='mb-4 grid grid-cols-5 gap-3'>
+      {items.map(([label, value]) => (
+        <div key={label} className='rounded border bg-white px-3 py-2'>
+          <dt className='text-xs text-gray-500'>{label}</dt>
+          <dd className='text-lg font-semibold tabular-nums'>{fmt(value)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const kindInfo = (k: LlmCallKind | undefined) => KINDS.find((x) => x.kind === k) ?? KINDS[0];
 
 function Detail({ log }: { log: LlmLog }) {
   return (
@@ -31,19 +81,37 @@ function Detail({ log }: { log: LlmLog }) {
 export default function Logs() {
   const qc = useQueryClient();
   const [open, setOpen] = useState<number | null>(null);
+  const [kind, setKind] = useState<LlmCallKind | 'all'>('all');
   const logs = useQuery({ queryKey: ['llm-logs'], queryFn: listLogs, retry: false });
   const refresh = () => qc.invalidateQueries({ queryKey: ['llm-logs'] });
   const remove = useMutation({ mutationFn: deleteLog, onSuccess: refresh });
   const clear = useMutation({ mutationFn: clearLogs, onSuccess: refresh });
+  const shown = logs.data?.filter((l) => kind === 'all' || (l.kind ?? 'llm') === kind);
 
   return (
     <main className='mx-auto max-w-6xl p-8'>
       <div className='mb-6 flex items-start justify-between'>
         <div>
           <h1 className='text-2xl font-bold'>AI Logs</h1>
-          <p className='text-gray-500'>Every message sent to an AI model, and what came back.</p>
+          <p className='text-gray-500'>
+            Every call to an AI model, every tool the app ran for one, and every embedding and
+            rerank request, with what came back.
+          </p>
         </div>
         <div className='flex gap-2'>
+          <select
+            aria-label='Call type'
+            value={kind}
+            onChange={(e) => setKind(e.target.value as LlmCallKind | 'all')}
+            className='rounded border bg-white px-2 py-1.5 text-sm'
+          >
+            <option value='all'>All calls</option>
+            {KINDS.map((k) => (
+              <option key={k.kind} value={k.kind}>
+                {k.label}
+              </option>
+            ))}
+          </select>
           <button
             onClick={() => refresh()}
             className='rounded border bg-white px-3 py-1.5 text-sm hover:bg-gray-50'
@@ -61,23 +129,27 @@ export default function Logs() {
       </div>
 
       {logs.isError && <p className='text-sm text-red-600'>Cannot reach the API.</p>}
-      {logs.data?.length === 0 && <p className='text-sm text-gray-500'>No logs yet.</p>}
+      {shown?.length === 0 && <p className='text-sm text-gray-500'>No logs yet.</p>}
+      {!!shown?.length && <Totals logs={shown} />}
 
-      {!!logs.data?.length && (
+      {!!shown?.length && (
         <table className='w-full border bg-white text-sm'>
           <thead className='bg-gray-50 text-left text-xs uppercase text-gray-500'>
             <tr>
               <th className='p-2'>Time</th>
-              <th className='p-2'>Model</th>
+              <th className='p-2'>Type</th>
+              <th className='p-2'>Model / tool</th>
               <th className='p-2'>Last message</th>
-              <th className='p-2 text-right'>Tokens in / out</th>
+              <th className='p-2 text-right' title='Input excludes cached prompt tokens'>
+                Tokens in / out
+              </th>
               <th className='p-2 text-right'>Duration</th>
               <th className='p-2'>Status</th>
               <th className='p-2' />
             </tr>
           </thead>
           <tbody>
-            {logs.data.map((l) => {
+            {shown.map((l) => {
               const last = l.messages[l.messages.length - 1];
               const isOpen = open === l.id;
               return (
@@ -89,12 +161,19 @@ export default function Logs() {
                     <td className='whitespace-nowrap p-2'>
                       {new Date(l.createdAt).toLocaleString()}
                     </td>
+                    <td className='p-2'>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs ${kindInfo(l.kind).badge}`}
+                      >
+                        {kindInfo(l.kind).label}
+                      </span>
+                    </td>
                     <td className='p-2'>{l.model}</td>
                     <td className='max-w-xs truncate p-2 text-gray-600'>
                       {last ? asText(last.content).slice(0, 120) : ''}
                     </td>
                     <td className='whitespace-nowrap p-2 text-right'>
-                      {l.inputTokens ?? '-'} / {l.outputTokens ?? '-'}
+                      <Tokens log={l} />
                     </td>
                     <td className='whitespace-nowrap p-2 text-right'>
                       {(l.durationMs / 1000).toFixed(1)}s
@@ -117,7 +196,7 @@ export default function Logs() {
                   </tr>
                   {isOpen && (
                     <tr className='border-t bg-white'>
-                      <td colSpan={7}>
+                      <td colSpan={8}>
                         <Detail log={l} />
                       </td>
                     </tr>

@@ -9,6 +9,7 @@ import { ImagesModule } from './modules/images/images.module';
 import { LangChainModule } from './modules/langchain/langchain.module';
 import { LlmLogModule } from './modules/llm-log/llm-log.module';
 import { RagModule } from './modules/rag/rag.module';
+import { SqlModule } from './modules/sql/sql.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { RagModule } from './modules/rag/rag.module';
     DocumentsModule,
     ImagesModule,
     LangChainModule,
+    SqlModule,
   ],
   controllers: [HealthController],
 })

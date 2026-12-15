@@ -1,4 +1,5 @@
 import Layout from '@/components/Layout';
+import AskData from '@/pages/AskData';
 import AskDocuments from '@/pages/AskDocuments';
 import AskLangChain from '@/pages/AskLangChain';
 import Chat from '@/pages/Chat';
@@ -14,6 +15,7 @@ export const router = createBrowserRouter([
       { path: '/documents/upload', element: <UploadDocuments /> },
       { path: '/documents/ask', element: <AskDocuments /> },
       { path: '/documents/ask-langchain', element: <AskLangChain /> },
+      { path: '/data/ask', element: <AskData /> },
       { path: '/logs', element: <Logs /> },
     ],
   },

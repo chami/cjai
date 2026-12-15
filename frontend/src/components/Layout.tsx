@@ -5,6 +5,7 @@ const LINKS = [
   { to: '/documents/upload', label: 'Upload Documents', end: false },
   { to: '/documents/ask', label: 'Ask Documents', end: false },
   { to: '/documents/ask-langchain', label: 'Ask (LangChain)', end: false },
+  { to: '/data/ask', label: 'Ask Data', end: false },
   { to: '/logs', label: 'AI Logs', end: false },
 ];
 

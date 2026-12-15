@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import { LlmLogStore } from '../llm-log/llm-log.store';
 import { EmbeddingsService, parseModelId } from './embeddings.service';
 
 const cfg = (env: Record<string, string> = {}) =>
@@ -60,5 +61,55 @@ describe('EmbeddingsService', () => {
     const noKey = await new EmbeddingsService(cfg()).listModels();
     expect(noKey.models).toHaveLength(0);
     expect(noKey.errors).toHaveLength(2);
+  });
+});
+
+describe('EmbeddingsService logging', () => {
+  afterEach(() => jest.restoreAllMocks());
+  const logStore = () =>
+    new LlmLogStore({ get: () => ':memory:' } as unknown as ConfigService);
+
+  it('logs Voyage calls with the tokens Voyage reports', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: [{ index: 0, embedding: [1, 2, 3] }],
+        usage: { total_tokens: 7 },
+      }),
+    } as Response);
+    const logs = logStore();
+    const svc = new EmbeddingsService(cfg({ VOYAGE_API_KEY: 'k' }), logs);
+    await svc.embed(['hello'], 'query', 'voyage:voyage-3.5');
+
+    expect(logs.list()[0]).toMatchObject({
+      kind: 'embedding',
+      model: 'voyage:voyage-3.5',
+      inputTokens: 7,
+      response: '1 vector × 3 dimensions',
+      messages: [{ role: 'query', content: 'hello' }],
+    });
+    logs.onModuleDestroy();
+  });
+
+  it('logs Ollama calls with prompt_eval_count summed over batches', async () => {
+    jest.spyOn(global, 'fetch').mockImplementation(
+      async () =>
+        ({
+          ok: true,
+          json: async () => ({
+            embeddings: Array.from({ length: 32 }, () => [0, 1]),
+            prompt_eval_count: 100,
+          }),
+        }) as Response,
+    );
+    const logs = logStore();
+    const svc = new EmbeddingsService(cfg(), logs);
+    await svc.embed(
+      Array.from({ length: 40 }, (_, i) => `text ${i}`),
+      'document',
+      'ollama:all-minilm',
+    );
+    expect(logs.list()[0]).toMatchObject({ inputTokens: 200 });
+    logs.onModuleDestroy();
   });
 });

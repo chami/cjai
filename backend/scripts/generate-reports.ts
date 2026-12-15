@@ -9,68 +9,11 @@
 import { createWriteStream, mkdirSync } from 'fs';
 import { join } from 'path';
 import PDFDocument from 'pdfkit';
-
-interface Score {
-  competency: string;
-  score: number;
-  percentile: number;
-}
-
-interface Report {
-  participantId: string;
-  name: string;
-  role: string;
-  assessment: string;
-  date: string;
-  scores: Score[];
-}
-
-const COMPETENCIES = [
-  'Strategic Vision',
-  'Decision Quality',
-  'Builds Effective Teams',
-  'Drives Results',
-  'Communicates Effectively',
-  'Manages Ambiguity',
-  'Develops Talent',
-  'Customer Focus',
-];
-
-const PEOPLE: Omit<Report, 'scores' | 'assessment' | 'date'>[] = [
-  {
-    participantId: 'P-1001',
-    name: 'Avery Quinlan',
-    role: 'Regional Operations Manager',
-  },
-  {
-    participantId: 'P-1002',
-    name: 'Rowan Feld',
-    role: 'Head of Product Design',
-  },
-  {
-    participantId: 'P-1003',
-    name: 'Sasha Okonkwo-Lind',
-    role: 'Finance Director',
-  },
-  {
-    participantId: 'P-1004',
-    name: 'Jules Marrow',
-    role: 'Engineering Team Lead',
-  },
-  {
-    participantId: 'P-1005',
-    name: 'Kit Brannagh',
-    role: 'Customer Success Manager',
-  },
-];
-
-// Small seeded random generator so every run makes the same reports.
-function rng(seed: number) {
-  return () => {
-    seed = (seed * 1664525 + 1013904223) % 2 ** 32;
-    return seed / 2 ** 32;
-  };
-}
+import {
+  buildReport,
+  PEOPLE,
+  type Report,
+} from '../src/modules/assessment-data/synthetic-reports';
 
 const STRENGTH_TEXT: Record<string, string> = {
   'Strategic Vision':
@@ -109,23 +52,6 @@ const DEVELOPMENT_TEXT: Record<string, string> = {
   'Customer Focus':
     'Internal priorities sometimes take precedence over customer feedback. Raters suggest reviewing customer metrics in team meetings and inviting customer-facing colleagues to planning sessions.',
 };
-
-function buildReport(i: number): Report {
-  const rand = rng(i + 7);
-  return {
-    ...PEOPLE[i],
-    assessment: 'Leadership Potential 360',
-    date: `2026-0${(i % 9) + 1}-15`,
-    scores: COMPETENCIES.map((competency) => {
-      const score = Math.round((2 + rand() * 3) * 10) / 10; // 2.0 – 5.0
-      return {
-        competency,
-        score,
-        percentile: Math.min(99, Math.round(((score - 1.5) / 3.5) * 100)),
-      };
-    }),
-  };
-}
 
 function writePdf(r: Report, file: string): Promise<void> {
   return new Promise((resolve, reject) => {

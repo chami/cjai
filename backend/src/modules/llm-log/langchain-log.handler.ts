@@ -49,17 +49,31 @@ export class LangChainLogHandler extends BaseCallbackHandler {
       | {
           text?: string;
           message?: {
-            usage_metadata?: { input_tokens: number; output_tokens: number };
+            usage_metadata?: {
+              input_tokens: number;
+              output_tokens: number;
+              input_token_details?: {
+                cache_read?: number;
+                cache_creation?: number;
+              };
+            };
           };
         }
       | undefined;
+    const usage = gen?.message?.usage_metadata;
+    const cacheRead = usage?.input_token_details?.cache_read ?? 0;
+    const cacheWrite = usage?.input_token_details?.cache_creation ?? 0;
     this.logs.record({
       model: p.model,
       system: p.system,
       messages: p.messages,
       response: gen?.text ?? '',
-      inputTokens: gen?.message?.usage_metadata?.input_tokens,
-      outputTokens: gen?.message?.usage_metadata?.output_tokens,
+      // LangChain adds cache tokens into input_tokens; split them out so the
+      // columns mean the same as for direct Claude calls.
+      inputTokens: usage && usage.input_tokens - cacheRead - cacheWrite,
+      outputTokens: usage?.output_tokens,
+      cacheReadTokens: usage && cacheRead,
+      cacheWriteTokens: usage && cacheWrite,
       durationMs: Date.now() - p.t0,
       status: 'ok',
     });

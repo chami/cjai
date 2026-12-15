@@ -70,6 +70,7 @@ export class RerankService {
           score: d.relevance_score,
         }));
       this.logs?.record({
+        kind: 'rerank',
         model: this.model,
         messages: sent,
         // "passage number: relevance", best first
@@ -87,6 +88,7 @@ export class RerankService {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn(`Reranking failed, keeping vector order: ${msg}`);
       this.logs?.record({
+        kind: 'rerank',
         model: this.model,
         messages: sent,
         durationMs: Date.now() - t0,

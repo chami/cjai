@@ -27,7 +27,7 @@ import { AskAnswer, HistoryMessageDto } from '../documents/dto/ask.dto';
 import { AskFilter, VectorStore } from '../documents/vector.store';
 import { LangChainLogHandler } from '../llm-log/langchain-log.handler';
 import { LlmLogStore } from '../llm-log/llm-log.store';
-import { embeddingsFor } from './embeddings';
+import { embeddingsFor, LoggedEmbeddings } from './embeddings';
 import { StoreRetriever } from './store.retriever';
 
 const SYSTEM = `You answer questions using ONLY the provided context chunks.
@@ -73,12 +73,13 @@ export class LangChainAskService {
 
   /** Overridable in tests. */
   protected embeddings(modelId: string): Embeddings {
-    return embeddingsFor(modelId, {
+    const inner = embeddingsFor(modelId, {
       ollamaUrl: (
         this.config.get<string>('OLLAMA_BASE_URL') ?? 'http://localhost:11434'
       ).replace(/\/$/, ''),
       voyageKey: this.config.get<string>('VOYAGE_API_KEY'),
     });
+    return this.logs ? new LoggedEmbeddings(inner, modelId, this.logs) : inner;
   }
 
   async ask(

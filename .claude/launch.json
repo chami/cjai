@@ -1,0 +1,19 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "backend-preview",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "backend", "run", "start"],
+      "env": { "PORT": "8082", "CORS_ORIGIN": "http://localhost:5174" },
+      "port": 8082
+    },
+    {
+      "name": "frontend-preview",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "frontend", "run", "dev", "--", "--port", "5174", "--strictPort"],
+      "env": { "VITE_API_PROXY": "http://localhost:8082" },
+      "port": 5174
+    }
+  ]
+}

@@ -1,21 +1,50 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { LlmLogStore } from './llm-log.store';
 
-const textOf = (content: unknown): string =>
-  Array.isArray(content)
-    ? content
-        .flatMap((b: { type?: string; text?: string }) =>
-          b.type === 'text' && b.text ? [b.text] : [],
-        )
-        .join('')
-    : '';
+/**
+ * The response as readable text: text blocks as they are, and tool calls as
+ * "[tool_use name] {input}" so replies that only call a tool are not logged
+ * as empty.
+ */
+export function textOf(content: unknown): string {
+  if (!Array.isArray(content)) return '';
+  let out = '';
+  for (const b of content as {
+    type?: string;
+    text?: string;
+    name?: string;
+    input?: unknown;
+  }[]) {
+    if (b.type === 'text' && b.text) {
+      out += b.text; // adjacent text blocks are one reply, as before
+    } else if (b.type === 'tool_use') {
+      if (out) out += '\n\n';
+      out += `[tool_use ${b.name}] ${JSON.stringify(b.input ?? {}, null, 2)}`;
+    }
+  }
+  return out;
+}
 
-const systemOf = (system: unknown): string | null =>
-  system == null
-    ? null
-    : typeof system === 'string'
-      ? system
-      : JSON.stringify(system);
+/** The system prompt as plain text, also when sent as (cached) text blocks. */
+export const systemOf = (system: unknown): string | null => {
+  if (system == null) return null;
+  if (typeof system === 'string') return system;
+  if (
+    Array.isArray(system) &&
+    system.every((b: { type?: string }) => b?.type === 'text')
+  ) {
+    return system.map((b: { text: string }) => b.text).join('\n\n');
+  }
+  return JSON.stringify(system);
+};
+
+/** Token counts from an Anthropic `usage` object, cache included. */
+export const tokensOf = (usage: Partial<Anthropic.Usage> | undefined) => ({
+  inputTokens: usage?.input_tokens,
+  outputTokens: usage?.output_tokens,
+  cacheReadTokens: usage?.cache_read_input_tokens ?? undefined,
+  cacheWriteTokens: usage?.cache_creation_input_tokens ?? undefined,
+});
 
 /**
  * Wraps messages.create and messages.stream so every request sent to Claude,
@@ -47,8 +76,7 @@ export function instrumentAnthropic(
       logs.record({
         ...sent(body),
         response: textOf(msg.content),
-        inputTokens: msg.usage?.input_tokens,
-        outputTokens: msg.usage?.output_tokens,
+        ...tokensOf(msg.usage),
         durationMs: Date.now() - t0,
         status: 'ok',
       });
@@ -72,8 +100,7 @@ export function instrumentAnthropic(
         logs.record({
           ...sent(body),
           response: textOf(res.content),
-          inputTokens: res.usage.input_tokens,
-          outputTokens: res.usage.output_tokens,
+          ...tokensOf(res.usage),
           durationMs: Date.now() - t0,
           status: 'ok',
         }),

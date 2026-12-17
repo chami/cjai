@@ -1,0 +1,242 @@
+import { DatabaseSync } from 'node:sqlite';
+import { seedAssessmentDatabase } from '../assessment-data/seed';
+import type { SqlAnswer } from '../sql/dto/sql.dto';
+import {
+  buildAssistantTools,
+  CURRENT_CAMPAIGN_START,
+  QueuedReminder,
+  ToolDeps,
+  ToolInputError,
+} from './tools';
+
+describe('assistant tools', () => {
+  let db: DatabaseSync;
+  let deps: ToolDeps & {
+    queueReminders: jest.Mock;
+    askData: jest.Mock;
+    searchReports: jest.Mock;
+  };
+  const C01 = { clientId: 'C-01' };
+  const C02 = { clientId: 'C-02' };
+  const one = <T>(sql: string, ...p: string[]) =>
+    db.prepare(sql).get(...p) as T;
+  const tool = (name: string) => {
+    const t = buildAssistantTools(deps).find((x) => x.definition.name === name);
+    if (!t) throw new Error(`no tool ${name}`);
+    return t;
+  };
+
+  beforeEach(() => {
+    db = new DatabaseSync(':memory:');
+    seedAssessmentDatabase(db);
+    deps = {
+      db: () => db,
+      askData: jest.fn(),
+      searchReports: jest.fn().mockResolvedValue([]),
+      queueReminders: jest.fn((rows: QueuedReminder[]) =>
+        Promise.resolve(rows.length),
+      ),
+    };
+  });
+  afterEach(() => db.close());
+
+  it('defines five tools with unique names and object schemas', () => {
+    const defs = buildAssistantTools(deps).map((t) => t.definition);
+    expect(defs.map((d) => d.name)).toEqual([
+      'list_participants',
+      'get_participant_scores',
+      'query_data',
+      'search_reports',
+      'send_reminder',
+    ]);
+    for (const d of defs) {
+      expect(d.description!.length).toBeGreaterThan(50);
+      expect(d.input_schema.type).toBe('object');
+    }
+  });
+
+  describe('list_participants', () => {
+    it('lists only the caller organisation, filtered by status', async () => {
+      const res = (await tool('list_participants').run(
+        { status: 'not_completed', limit: 100 },
+        C02,
+      )) as {
+        count: number;
+        rows: { participant_id: string; status: string }[];
+      };
+
+      const expected = one<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM assignments WHERE client_id = 'C-02' AND status <> 'completed'",
+      ).n;
+      expect(res.count).toBe(expected);
+      for (const r of res.rows) {
+        expect(r.status).not.toBe('completed');
+        const owner = one<{ client_id: string }>(
+          'SELECT client_id FROM participants WHERE id = ?',
+          r.participant_id,
+        );
+        expect(owner.client_id).toBe('C-02');
+      }
+    });
+
+    it('matches a department case-insensitively and filters by campaign', async () => {
+      const dept = one<{ department: string }>(
+        "SELECT department FROM participants WHERE client_id = 'C-01' LIMIT 1",
+      ).department;
+      const res = (await tool('list_participants').run(
+        { department: dept.toUpperCase(), campaign: 'current' },
+        C01,
+      )) as { rows: { department: string; assigned_on: string }[] };
+      for (const r of res.rows) {
+        expect(r.department).toBe(dept);
+        expect(r.assigned_on >= CURRENT_CAMPAIGN_START).toBe(true);
+      }
+    });
+
+    it('names the real departments when given an unknown one', async () => {
+      await expect(
+        tool('list_participants').run({ department: 'Astrology' }, C01),
+      ).rejects.toThrow(/No department "Astrology". Departments here: /);
+    });
+
+    it('caps the rows and says so', async () => {
+      const res = (await tool('list_participants').run({ limit: 2 }, C01)) as {
+        count: number;
+        truncated: boolean;
+      };
+      expect(res).toMatchObject({ count: 2, truncated: true });
+    });
+  });
+
+  describe('get_participant_scores', () => {
+    it('returns scores for a participant of the organisation', async () => {
+      const p = one<{ participant_id: string; client_id: string }>(
+        "SELECT a.participant_id, a.client_id FROM assignments a WHERE a.status = 'completed' LIMIT 1",
+      );
+      const res = (await tool('get_participant_scores').run(
+        { participant_id: p.participant_id },
+        { clientId: p.client_id },
+      )) as {
+        assessments: { status: string; scores: unknown[] }[];
+      };
+      const done = res.assessments.filter((a) => a.status === 'completed');
+      expect(done.length).toBeGreaterThan(0);
+      for (const a of done) expect(a.scores.length).toBeGreaterThan(0);
+    });
+
+    it("refuses another organisation's participant", async () => {
+      const other = one<{ id: string }>(
+        "SELECT id FROM participants WHERE client_id = 'C-02' LIMIT 1",
+      ).id;
+      await expect(
+        tool('get_participant_scores').run({ participant_id: other }, C01),
+      ).rejects.toThrow(ToolInputError);
+    });
+  });
+
+  describe('query_data', () => {
+    it('passes the question and the caller organisation to Ask Data', async () => {
+      const answer: SqlAnswer = {
+        question: 'q',
+        clientId: 'C-01',
+        status: 'answered',
+        sql: 'SELECT 1',
+        columns: ['n'],
+        rows: Array.from({ length: 60 }, (_, n) => ({ n })),
+        rowCount: 60,
+        truncated: false,
+        attempts: 1,
+      };
+      deps.askData.mockResolvedValue(answer);
+      const res = (await tool('query_data').run(
+        { question: 'How many?' },
+        C01,
+      )) as {
+        rows: unknown[];
+        truncated: boolean;
+      };
+      expect(deps.askData).toHaveBeenCalledWith('How many?', 'C-01');
+      expect(res.rows).toHaveLength(50);
+      expect(res.truncated).toBe(true);
+    });
+  });
+
+  describe('search_reports', () => {
+    it("limits the search to the organisation's participants", async () => {
+      await tool('search_reports').run({ query: 'strengths', top_k: 50 }, C01);
+      const [query, topK, ids] = deps.searchReports.mock.calls[0] as [
+        string,
+        number,
+        string[],
+      ];
+      expect(query).toBe('strengths');
+      expect(topK).toBe(8); // capped
+      const count = one<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM participants WHERE client_id = 'C-01'",
+      ).n;
+      expect(ids).toHaveLength(count);
+    });
+
+    it('does not search at all for an organisation with no participants', async () => {
+      const res = await tool('search_reports').run(
+        { query: 'x' },
+        { clientId: 'C-99' },
+      );
+      expect(res).toEqual({ passages: [] });
+      expect(deps.searchReports).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('send_reminder', () => {
+    it('queues reminders only for open assignments', async () => {
+      const open = one<{ participant_id: string }>(
+        "SELECT participant_id FROM assignments WHERE client_id = 'C-01' AND status IN ('not_started','in_progress') LIMIT 1",
+      ).participant_id;
+      const res = (await tool('send_reminder').run(
+        { participant_ids: [open] },
+        C01,
+      )) as { queued: number };
+
+      const rows = deps.queueReminders.mock.calls[0][0] as QueuedReminder[];
+      expect(res.queued).toBe(rows.length);
+      for (const r of rows) {
+        expect(r.clientId).toBe('C-01');
+        expect(r.participantId).toBe(open);
+        const status = one<{ status: string }>(
+          'SELECT status FROM assignments WHERE id = ?',
+          r.assignmentId,
+        ).status;
+        expect(['not_started', 'in_progress']).toContain(status);
+      }
+    });
+
+    it("queues nothing if any ID is another organisation's", async () => {
+      const mine = one<{ id: string }>(
+        "SELECT id FROM participants WHERE client_id = 'C-01' LIMIT 1",
+      ).id;
+      const theirs = one<{ id: string }>(
+        "SELECT id FROM participants WHERE client_id = 'C-02' LIMIT 1",
+      ).id;
+      await expect(
+        tool('send_reminder').run({ participant_ids: [mine, theirs] }, C01),
+      ).rejects.toThrow(`Not participants in this organisation: ${theirs}`);
+      expect(deps.queueReminders).not.toHaveBeenCalled();
+    });
+
+    it('refuses when nothing is open', async () => {
+      const finished = one<{ participant_id: string } | undefined>(
+        `SELECT participant_id FROM assignments WHERE client_id = 'C-01'
+         GROUP BY participant_id
+         HAVING SUM(status IN ('not_started','in_progress')) = 0 LIMIT 1`,
+      );
+      if (!finished) return; // the seed always has one, but don't fail if not
+      await expect(
+        tool('send_reminder').run(
+          { participant_ids: [finished.participant_id] },
+          C01,
+        ),
+      ).rejects.toThrow(/Nothing was queued/);
+      expect(deps.queueReminders).not.toHaveBeenCalled();
+    });
+  });
+});

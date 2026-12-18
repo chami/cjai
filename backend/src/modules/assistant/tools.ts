@@ -23,9 +23,17 @@ import { ASSESSMENTS } from '../assessment-data/seed';
 import type { SqlAnswer } from '../sql/dto/sql.dto';
 import type { JsonSchema } from './json-schema';
 
+/**
+ * What a user may do with the assistant.
+ * viewer: read data only. admin: also take actions (send reminders).
+ */
+export const ROLES = ['viewer', 'admin'] as const;
+export type Role = (typeof ROLES)[number];
+
 /** Who is asking. Set by our server from the request, never by Claude. */
 export interface ToolContext {
   clientId: string;
+  role: Role;
 }
 
 /** Bad input or a broken business rule: Claude should fix the call. */
@@ -46,6 +54,11 @@ export interface AssistantTool<I = any> {
    * could do it twice).
    */
   effect: 'read' | 'write';
+  /**
+   * Roles allowed to use the tool. Others are not shown it, and a call to
+   * it is refused (ToolRegistry). Decided here in code, never by Claude.
+   */
+  roles: readonly Role[];
   /** Stop waiting after this long. Default DEFAULT_TOOL_TIMEOUT_MS. */
   timeoutMs?: number;
   /** Extra tries after a temporary failure. Read tools only. Default 0. */
@@ -114,6 +127,7 @@ export function listParticipantsTool(deps: ToolDeps): AssistantTool<ListInput> {
   return {
     // Fast local queries.
     effect: 'read',
+    roles: ['viewer', 'admin'],
     timeoutMs: 5_000,
     retries: 1,
     definition: {
@@ -253,6 +267,7 @@ export function participantScoresTool(
   return {
     // Fast local queries.
     effect: 'read',
+    roles: ['viewer', 'admin'],
     timeoutMs: 5_000,
     retries: 1,
     definition: {
@@ -328,6 +343,7 @@ export function queryDataTool(
   return {
     // Up to 3 Claude calls plus a query stopped at 5 s.
     effect: 'read',
+    roles: ['viewer', 'admin'],
     timeoutMs: 60_000,
     retries: 1,
     definition: {
@@ -376,6 +392,7 @@ export function searchReportsTool(
   return {
     // Embeds the query (an outside service) and may rerank.
     effect: 'read',
+    roles: ['viewer', 'admin'],
     timeoutMs: 20_000,
     retries: 2,
     definition: {
@@ -441,6 +458,7 @@ export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
   return {
     // A write: never retried automatically.
     effect: 'write',
+    roles: ['admin'],
     timeoutMs: 10_000,
     retries: 0,
     definition: {

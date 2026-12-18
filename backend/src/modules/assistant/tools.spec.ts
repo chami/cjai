@@ -16,8 +16,8 @@ describe('assistant tools', () => {
     askData: jest.Mock;
     searchReports: jest.Mock;
   };
-  const C01 = { clientId: 'C-01' };
-  const C02 = { clientId: 'C-02' };
+  const C01 = { clientId: 'C-01', role: 'admin' as const };
+  const C02 = { clientId: 'C-02', role: 'admin' as const };
   const one = <T>(sql: string, ...p: string[]) =>
     db.prepare(sql).get(...p) as T;
   const tool = (name: string) => {
@@ -39,6 +39,19 @@ describe('assistant tools', () => {
     };
   });
   afterEach(() => db.close());
+
+  it('lets viewers read and only admins send reminders', () => {
+    const roles = Object.fromEntries(
+      buildAssistantTools(deps).map((t) => [t.definition.name, t.roles]),
+    );
+    expect(roles).toEqual({
+      list_participants: ['viewer', 'admin'],
+      get_participant_scores: ['viewer', 'admin'],
+      query_data: ['viewer', 'admin'],
+      search_reports: ['viewer', 'admin'],
+      send_reminder: ['admin'],
+    });
+  });
 
   it('defines five tools with unique names and object schemas', () => {
     const defs = buildAssistantTools(deps).map((t) => t.definition);
@@ -115,7 +128,7 @@ describe('assistant tools', () => {
       );
       const res = (await tool('get_participant_scores').run(
         { participant_id: p.participant_id },
-        { clientId: p.client_id },
+        { clientId: p.client_id, role: 'viewer' },
       )) as {
         assessments: { status: string; scores: unknown[] }[];
       };
@@ -180,7 +193,7 @@ describe('assistant tools', () => {
     it('does not search at all for an organisation with no participants', async () => {
       const res = await tool('search_reports').run(
         { query: 'x' },
-        { clientId: 'C-99' },
+        { clientId: 'C-99', role: 'viewer' },
       );
       expect(res).toEqual({ passages: [] });
       expect(deps.searchReports).not.toHaveBeenCalled();

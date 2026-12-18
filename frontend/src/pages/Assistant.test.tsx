@@ -71,6 +71,7 @@ describe('Assistant page', () => {
     expect(chatWithAssistant).toHaveBeenCalledWith(
       [{ role: 'user', content: 'Who is in Finance?' }],
       'C-01',
+      'viewer',
     );
     // Markdown: bold and a table.
     expect(await screen.findByText('One')).toHaveProperty('tagName', 'STRONG');
@@ -104,6 +105,7 @@ describe('Assistant page', () => {
         { role: 'user', content: 'Her scores?' },
       ],
       'C-01',
+      'viewer',
     );
   });
 
@@ -122,7 +124,27 @@ describe('Assistant page', () => {
     expect(chatWithAssistant).toHaveBeenLastCalledWith(
       [{ role: 'user', content: 'second' }],
       'C-01',
+      'viewer',
     );
+  });
+
+  it('sends the chosen role and starts a new conversation when it changes', async () => {
+    chatWithAssistant.mockResolvedValue(reply('Answer as admin'));
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole('option', { name: 'Lumen Freight' });
+
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
+    await user.type(screen.getByLabelText('Message'), 'Remind P-1001{Enter}');
+    await screen.findByText('Answer as admin');
+    expect(chatWithAssistant).toHaveBeenLastCalledWith(
+      [{ role: 'user', content: 'Remind P-1001' }],
+      'C-01',
+      'admin',
+    );
+
+    await user.selectOptions(screen.getByLabelText('Role'), 'viewer');
+    expect(screen.queryByText('Answer as admin')).not.toBeInTheDocument();
   });
 
   it('starts a new conversation when the organisation changes', async () => {

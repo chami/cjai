@@ -21,6 +21,7 @@ const fakeTool = (
   extra: Partial<AssistantTool> = {},
 ): AssistantTool => ({
   effect: 'read',
+  roles: ['viewer', 'admin'],
   ...extra,
   definition: {
     name,
@@ -30,7 +31,7 @@ const fakeTool = (
   run,
 });
 
-const ctx = { clientId: 'C-01' };
+const ctx = { clientId: 'C-01', role: 'admin' as const };
 const call = (name: string, input: unknown = {}) => ({
   id: 'toolu_1',
   name,
@@ -43,7 +44,7 @@ describe('ToolRegistry', () => {
       fakeTool('b', async () => 1),
       fakeTool('a', async () => 2),
     );
-    expect(reg.definitions().map((d) => d.name)).toEqual(['b', 'a']);
+    expect(reg.definitions(ctx).map((d) => d.name)).toEqual(['b', 'a']);
   });
 
   it('refuses two tools with the same name', () => {
@@ -139,6 +140,7 @@ describe('ToolRegistry', () => {
 describe('ToolRegistry input validation', () => {
   const strictTool = (run: AssistantTool['run']): AssistantTool => ({
     effect: 'read',
+    roles: ['viewer', 'admin'],
     definition: {
       name: 'pick',
       description: 'Test tool with rules',
@@ -197,7 +199,7 @@ describe('ToolRegistry input validation', () => {
   it('sends Claude strict definitions without the rules strict mode does not accept', () => {
     const [def] = new ToolRegistry()
       .register(strictTool(jest.fn()))
-      .definitions();
+      .definitions(ctx);
     expect(def.strict).toBe(true);
     expect(def.input_schema).toEqual({
       type: 'object',
@@ -224,6 +226,51 @@ describe('ToolRegistry input validation', () => {
         validate(t.definition.input_schema, { client_id: 'C-02' }),
       ).toContain('client_id: is not a known field');
     }
+  });
+});
+
+describe('ToolRegistry roles', () => {
+  const viewer = { clientId: 'C-01', role: 'viewer' as const };
+  const reg = () =>
+    new ToolRegistry().register(
+      fakeTool('read', async () => 'data'),
+      fakeTool('remind', async () => 'sent', { roles: ['admin'] }),
+    );
+
+  it("shows Claude only the tools the user's role may use", () => {
+    expect(
+      reg()
+        .definitions(viewer)
+        .map((d) => d.name),
+    ).toEqual(['read']);
+    expect(
+      reg()
+        .definitions(ctx)
+        .map((d) => d.name),
+    ).toEqual(['read', 'remind']);
+  });
+
+  it('refuses a call the role does not allow, without running it', async () => {
+    const run = jest.fn();
+    const r = await new ToolRegistry()
+      .register(fakeTool('remind', run, { roles: ['admin'] }))
+      .execute(call('remind'), viewer);
+
+    expect(run).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ isError: true, attempts: 0 });
+    expect(r.output).toBe(
+      'Error: remind is not allowed for the viewer role. Nothing was run. Tell the user their role cannot do this.',
+    );
+  });
+
+  it('runs it for a role that is allowed', async () => {
+    const r = await reg().execute(call('remind'), ctx);
+    expect(r).toMatchObject({ isError: false, output: 'sent' });
+  });
+
+  it('lists only allowed tools when Claude names an unknown one', async () => {
+    const r = await reg().execute(call('nope'), viewer);
+    expect(r.output).toBe('Error: unknown tool "nope". Available tools: read.');
   });
 });
 

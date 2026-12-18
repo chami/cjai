@@ -4,6 +4,7 @@ import {
   buildHistory,
   chatWithAssistant,
   MAX_MESSAGE_CHARS,
+  Role,
   ToolCallView,
 } from '@/services/assistant';
 import { getSqlClients } from '@/services/sql';
@@ -108,6 +109,8 @@ function ToolSteps({ reply }: { reply: AssistantReply }) {
 export default function Assistant() {
   const clients = useQuery({ queryKey: ['sql-clients'], queryFn: getSqlClients, retry: false });
   const [clientId, setClientId] = useState('');
+  // Least access by default.
+  const [role, setRole] = useState<Role>('viewer');
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -130,7 +133,7 @@ export default function Assistant() {
     setInput('');
     setPending(true);
     try {
-      const reply = await chatWithAssistant(messages, clientId);
+      const reply = await chatWithAssistant(messages, clientId, role);
       setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, reply } : e)));
     } catch (e) {
       setEntries((prev) => prev.map((x) => (x.id === id ? { ...x, error: errorText(e) } : x)));
@@ -153,6 +156,12 @@ export default function Assistant() {
   };
 
   // Another organisation means other data: start a fresh conversation.
+  // A different role means different tools: start fresh too.
+  const switchRole = (r: Role) => {
+    setRole(r);
+    setEntries([]);
+  };
+
   const switchClient = (id: string) => {
     setClientId(id);
     setEntries([]);
@@ -183,6 +192,20 @@ export default function Assistant() {
                   {c.name}
                 </option>
               ))}
+            </select>
+          </label>
+          <label className='flex items-center gap-2 text-sm text-gray-700'>
+            Role
+            <select
+              aria-label='Role'
+              value={role}
+              onChange={(e) => switchRole(e.target.value as Role)}
+              className='rounded-md border px-2 py-1 text-sm'
+              disabled={pending}
+              title='viewer: read data only. admin: can also send reminders.'
+            >
+              <option value='viewer'>Viewer</option>
+              <option value='admin'>Admin</option>
             </select>
           </label>
           <button

@@ -79,11 +79,15 @@ export class AssistantService {
     const system: Anthropic.TextBlockParam[] = [
       {
         type: 'text',
-        text: systemPrompt(organisation, new Date().toISOString().slice(0, 10)),
+        text: systemPrompt(
+          organisation,
+          new Date().toISOString().slice(0, 10),
+          ctx.role,
+        ),
         cache_control: { type: 'ephemeral' },
       },
     ];
-    const tools = this.registry.definitions();
+    const tools = this.registry.definitions(ctx);
     const messages: Anthropic.MessageParam[] = history.map((m) => ({
       role: m.role,
       content: m.content,
@@ -177,6 +181,7 @@ export class AssistantService {
       model: r.name,
       messages: [
         { role: 'client', content: ctx.clientId },
+        { role: 'user role', content: ctx.role },
         { role: 'input', content: r.input },
         { role: 'attempts', content: r.attempts },
       ],

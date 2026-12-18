@@ -20,12 +20,16 @@
  * execute() never throws. A failed tool is still an answer for Claude
  * (is_error: true), so it can fix its call or tell the user.
  *
- * Not here yet (later steps): roles, and approval for writes.
+ * Roles: each tool lists the roles that may use it. definitions(ctx) shows
+ * Claude only those tools, and execute() refuses any other, so a user cannot
+ * talk Claude into using a tool their role does not allow.
+ *
+ * Not here yet (later step): approval for writes.
  */
 import type Anthropic from '@anthropic-ai/sdk';
 import { HttpException } from '@nestjs/common';
 import { toApiSchema, validate } from './json-schema';
-import { AssistantTool, ToolContext, ToolInputError } from './tools';
+import { AssistantTool, Role, ToolContext, ToolInputError } from './tools';
 
 /** What happened for one tool_use block. */
 export interface ToolCallRecord {
@@ -113,8 +117,11 @@ export class ToolRegistry {
     return this.tools.has(name);
   }
 
-  names(): string[] {
-    return [...this.tools.keys()];
+  /** Every tool's name, or only those this role may use. */
+  names(role?: Role): string[] {
+    return [...this.tools.values()]
+      .filter((t) => !role || t.roles.includes(role))
+      .map((t) => t.definition.name);
   }
 
   /**
@@ -126,15 +133,19 @@ export class ToolRegistry {
    * and length rules, so Claude gets a copy without them; execute() still
    * enforces them.
    */
-  definitions(): Anthropic.Tool[] {
-    return [...this.tools.values()].map(({ definition: d }) => ({
-      name: d.name,
-      description: d.description,
-      input_schema: toApiSchema(
-        d.input_schema,
-      ) as unknown as Anthropic.Tool.InputSchema,
-      strict: true,
-    }));
+  definitions(ctx: Pick<ToolContext, 'role'>): Anthropic.Tool[] {
+    // Claude is only shown what this user may use, so it will not offer the
+    // rest. Hiding is for a better answer; execute() does the enforcing.
+    return [...this.tools.values()]
+      .filter((t) => t.roles.includes(ctx.role))
+      .map(({ definition: d }) => ({
+        name: d.name,
+        description: d.description,
+        input_schema: toApiSchema(
+          d.input_schema,
+        ) as unknown as Anthropic.Tool.InputSchema,
+        strict: true,
+      }));
   }
 
   /** Runs one tool call from Claude. Never throws. */
@@ -157,7 +168,14 @@ export class ToolRegistry {
     const tool = this.tools.get(call.name);
     if (!tool)
       return record(
-        `Error: unknown tool "${call.name}". Available tools: ${this.names().join(', ')}.`,
+        `Error: unknown tool "${call.name}". Available tools: ${this.names(ctx.role).join(', ')}.`,
+        true,
+      );
+
+    // Authorization: checked again here, whatever Claude was shown or told.
+    if (!tool.roles.includes(ctx.role))
+      return record(
+        `Error: ${call.name} is not allowed for the ${ctx.role} role. Nothing was run. Tell the user their role cannot do this.`,
         true,
       );
 

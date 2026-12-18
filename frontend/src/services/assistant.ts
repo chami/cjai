@@ -35,9 +35,21 @@ export const MAX_MESSAGE_CHARS = 4000;
  * (text only), ending with the new question. clientId stands in for the
  * signed-in user's organisation until there is a login.
  */
-export const chatWithAssistant = (messages: ChatMessage[], clientId: string) =>
+/** viewer: read data only. admin: can also send reminders. */
+export type Role = 'viewer' | 'admin';
+
+/**
+ * The API keeps no memory, so every request carries the conversation so far.
+ * clientId and role stand in for the signed-in user until there is a login;
+ * the server, not Claude, decides what the role may do.
+ */
+export const chatWithAssistant = (messages: ChatMessage[], clientId: string, role: Role) =>
   api
-    .post<AssistantReply>('/assistant/chat', { messages }, { headers: { 'x-client-id': clientId } })
+    .post<AssistantReply>(
+      '/assistant/chat',
+      { messages },
+      { headers: { 'x-client-id': clientId, 'x-role': role } },
+    )
     .then((r) => r.data);
 
 /** A question on the page, and its reply once it has one. */

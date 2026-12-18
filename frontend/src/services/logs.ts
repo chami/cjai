@@ -5,6 +5,13 @@ export interface LogMessage {
   content: unknown;
 }
 
+/** A tool as Claude was shown it. */
+export interface ToolDefinition {
+  name: string;
+  description?: string;
+  input_schema?: unknown;
+}
+
 /** llm: a chat model; tool: a tool the app ran for the model. */
 export type LlmCallKind = 'llm' | 'tool' | 'embedding' | 'rerank';
 
@@ -15,6 +22,8 @@ export interface LlmLog {
   model: string;
   system: string | null;
   messages: LogMessage[];
+  /** Tool definitions sent with the request, if any. */
+  tools?: ToolDefinition[] | null;
   response: string | null;
   inputTokens: number | null;
   outputTokens: number | null;

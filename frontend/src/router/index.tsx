@@ -1,5 +1,6 @@
 import Layout from '@/components/Layout';
 import AskData from '@/pages/AskData';
+import Assistant from '@/pages/Assistant';
 import AskDocuments from '@/pages/AskDocuments';
 import AskLangChain from '@/pages/AskLangChain';
 import Chat from '@/pages/Chat';
@@ -16,6 +17,7 @@ export const router = createBrowserRouter([
       { path: '/documents/ask', element: <AskDocuments /> },
       { path: '/documents/ask-langchain', element: <AskLangChain /> },
       { path: '/data/ask', element: <AskData /> },
+      { path: '/assistant', element: <Assistant /> },
       { path: '/logs', element: <Logs /> },
     ],
   },

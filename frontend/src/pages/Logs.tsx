@@ -57,21 +57,37 @@ const kindInfo = (k: LlmCallKind | undefined) => KINDS.find((x) => x.kind === k)
 function Detail({ log }: { log: LlmLog }) {
   return (
     <div className='space-y-3 p-3 text-xs'>
+      {log.tools && log.tools.length > 0 && (
+        <details>
+          <summary className='cursor-pointer font-semibold uppercase text-gray-500'>
+            tools ({log.tools.length}): {log.tools.map((t) => t.name).join(', ')}
+          </summary>
+          <pre className='mt-1 max-h-96 overflow-auto whitespace-pre-wrap rounded [overflow-wrap:anywhere] bg-gray-50 p-2'>
+            {JSON.stringify(log.tools, null, 2)}
+          </pre>
+        </details>
+      )}
       {log.system && (
         <section>
           <h3 className='mb-1 font-semibold uppercase text-gray-500'>system</h3>
-          <pre className='whitespace-pre-wrap rounded bg-gray-50 p-2'>{log.system}</pre>
+          <pre className='whitespace-pre-wrap rounded [overflow-wrap:anywhere] bg-gray-50 p-2'>
+            {log.system}
+          </pre>
         </section>
       )}
       {log.messages.map((m, i) => (
         <section key={i}>
           <h3 className='mb-1 font-semibold uppercase text-gray-500'>{m.role}</h3>
-          <pre className='whitespace-pre-wrap rounded bg-gray-50 p-2'>{asText(m.content)}</pre>
+          <pre className='whitespace-pre-wrap rounded [overflow-wrap:anywhere] bg-gray-50 p-2'>
+            {asText(m.content)}
+          </pre>
         </section>
       ))}
       <section>
         <h3 className='mb-1 font-semibold uppercase text-gray-500'>response</h3>
-        <pre className='whitespace-pre-wrap rounded bg-blue-50 p-2'>{log.response ?? '(none)'}</pre>
+        <pre className='whitespace-pre-wrap rounded [overflow-wrap:anywhere] bg-blue-50 p-2'>
+          {log.response ?? '(none)'}
+        </pre>
       </section>
       {log.error && <p className='text-red-600'>Error: {log.error}</p>}
     </div>

@@ -19,6 +19,8 @@ export interface LlmLogInput {
   system?: string | null;
   /** Every message sent to the model, in order. */
   messages: unknown;
+  /** Tool definitions sent with the request (name, description, schema). */
+  tools?: unknown;
   response?: string;
   /** Input tokens billed at the normal rate (excludes cached tokens). */
   inputTokens?: number;
@@ -39,6 +41,7 @@ export interface LlmLogEntry {
   model: string;
   system: string | null;
   messages: unknown;
+  tools: unknown[] | null;
   response: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
@@ -86,6 +89,7 @@ export class LlmLogStore implements OnModuleDestroy {
       ['kind', "TEXT NOT NULL DEFAULT 'llm'"],
       ['cache_read_tokens', 'INTEGER'],
       ['cache_write_tokens', 'INTEGER'],
+      ['tools', 'TEXT'],
     ];
     for (const [name, type] of added) {
       if (!cols.some((c) => c.name === name)) {
@@ -100,9 +104,9 @@ export class LlmLogStore implements OnModuleDestroy {
       this.db
         .prepare(
           `INSERT INTO llm_logs (created_at, kind, model, system, messages,
-             response, input_tokens, output_tokens, cache_read_tokens,
+             tools, response, input_tokens, output_tokens, cache_read_tokens,
              cache_write_tokens, duration_ms, status, error)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           new Date().toISOString(),
@@ -110,6 +114,9 @@ export class LlmLogStore implements OnModuleDestroy {
           e.model,
           e.system ?? null,
           JSON.stringify(e.messages ?? []),
+          Array.isArray(e.tools) && e.tools.length
+            ? JSON.stringify(e.tools)
+            : null,
           e.response ?? null,
           e.inputTokens ?? null,
           e.outputTokens ?? null,
@@ -177,6 +184,7 @@ export class LlmLogStore implements OnModuleDestroy {
       model: r.model as string,
       system: (r.system as string | null) ?? null,
       messages: JSON.parse(r.messages as string) as unknown,
+      tools: r.tools ? (JSON.parse(r.tools as string) as unknown[]) : null,
       response: (r.response as string | null) ?? null,
       inputTokens: (r.input_tokens as number | null) ?? null,
       outputTokens: (r.output_tokens as number | null) ?? null,

@@ -206,6 +206,28 @@ export class AskService {
    * models are not comparable. So embed the question once per model in use and
    * score each model's chunks against the matching query vector.
    */
+  /**
+   * Retrieval only, no answer: the best passages for a query, reranked when
+   * a reranker is configured. Used by the assistant's search_reports tool.
+   */
+  async search(query: string, topK = 5, filter?: AskFilter) {
+    const rerank = this.reranker?.enabled ? this.reranker : undefined;
+    let hits = await this.retrieve(
+      query,
+      rerank ? Math.max(topK * 4, 20) : topK,
+      filter,
+    );
+    if (rerank && hits.length) hits = await rerank.rerank(query, hits);
+    return hits.slice(0, topK).map(({ chunk, score }) => ({
+      document: chunk.documentName,
+      participantId: chunk.participantId,
+      participantName: chunk.participantName,
+      section: chunk.section,
+      score,
+      text: chunk.text,
+    }));
+  }
+
   private async retrieve(question: string, topK: number, filter?: AskFilter) {
     const chunks = this.store.searchableChunks(filter);
     const byModel = new Map<string, SearchableChunk[]>();

@@ -65,31 +65,39 @@ export function instrumentAnthropic(
     model: String(body.model),
     system: systemOf(body.system),
     messages: body.messages,
+    tools: body.tools,
   });
   const failure = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-  messages.create = (async (body: CreateBody, options?: never) => {
+  // Returns the SDK's own promise unchanged, so its extra methods keep
+  // working: messages.stream() calls create({ stream: true }).withResponse()
+  // internally, which a plain async wrapper would break. Logging happens on
+  // the side.
+  messages.create = ((body: CreateBody, options?: never) => {
     const t0 = Date.now();
-    try {
-      const res = await create(body, options);
-      const msg = res as Partial<Anthropic.Message>;
-      logs.record({
-        ...sent(body),
-        response: textOf(msg.content),
-        ...tokensOf(msg.usage),
-        durationMs: Date.now() - t0,
-        status: 'ok',
-      });
-      return res;
-    } catch (e) {
-      logs.record({
-        ...sent(body),
-        durationMs: Date.now() - t0,
-        status: 'error',
-        error: failure(e),
-      });
-      throw e;
-    }
+    const call = create(body, options);
+    // Streamed calls are logged when the stream ends (messages.stream below).
+    if ((body as { stream?: boolean }).stream) return call;
+    call.then(
+      (res) => {
+        const msg = res as Partial<Anthropic.Message>;
+        logs.record({
+          ...sent(body),
+          response: textOf(msg.content),
+          ...tokensOf(msg.usage),
+          durationMs: Date.now() - t0,
+          status: 'ok',
+        });
+      },
+      (e: unknown) =>
+        logs.record({
+          ...sent(body),
+          durationMs: Date.now() - t0,
+          status: 'error',
+          error: failure(e),
+        }),
+    );
+    return call;
   }) as typeof messages.create;
 
   messages.stream = ((body: StreamBody, options?: never) => {

@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import appConfig from './config/app.config';
 import { HealthController } from './controllers/health.controller';
 import { AgentModule } from './modules/agent/agent.module';
+import { AssistantModule } from './modules/assistant/assistant.module';
 import { ClaudeModule } from './modules/claude/claude.module';
 import { DocumentsModule } from './modules/documents/documents.module';
 import { ImagesModule } from './modules/images/images.module';
@@ -22,6 +23,7 @@ import { SqlModule } from './modules/sql/sql.module';
     ImagesModule,
     LangChainModule,
     SqlModule,
+    AssistantModule,
   ],
   controllers: [HealthController],
 })

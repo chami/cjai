@@ -117,3 +117,30 @@ describe('LlmLogStore cache tokens', () => {
     store.onModuleDestroy();
   });
 });
+
+describe('LlmLogStore tools', () => {
+  const make = () =>
+    new LlmLogStore({ get: () => ':memory:' } as unknown as ConfigService);
+  const call = {
+    model: 'claude-opus-5-5',
+    messages: [],
+    durationMs: 1,
+    status: 'ok' as const,
+  };
+
+  it('stores the tool definitions sent with a call', () => {
+    const store = make();
+    const tools = [
+      { name: 'list_participants', input_schema: { type: 'object' } },
+    ];
+    store.record({ ...call, tools });
+    expect(store.list()[0].tools).toEqual(tools);
+  });
+
+  it('stores null when no tools were sent', () => {
+    const store = make();
+    store.record(call);
+    store.record({ ...call, tools: [] });
+    expect(store.list().map((l) => l.tools)).toEqual([null, null]);
+  });
+});

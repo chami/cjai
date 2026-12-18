@@ -9,5 +9,6 @@ import { SqlService } from './sql.service';
   imports: [ClaudeModule], // provides the shared Anthropic client
   providers: [AssessmentDbSource, QueryRunner, SqlService],
   controllers: [SqlController],
+  exports: [AssessmentDbSource, SqlService],
 })
 export class SqlModule {}

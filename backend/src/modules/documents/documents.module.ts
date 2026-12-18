@@ -17,6 +17,6 @@ import { VectorStore } from './vector.store';
     VectorStore,
   ],
   controllers: [DocumentsController],
-  exports: [DocumentsService, VectorStore],
+  exports: [DocumentsService, VectorStore, AskService],
 })
 export class DocumentsModule {}

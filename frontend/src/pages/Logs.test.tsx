@@ -33,6 +33,13 @@ const LOGS: LlmLog[] = [
     inputTokens: 86,
     outputTokens: 241,
     cacheReadTokens: 3100,
+    tools: [
+      {
+        name: 'list_participants',
+        description: 'List assignments.',
+        input_schema: { type: 'object', properties: { status: { type: 'string' } } },
+      },
+    ],
   },
   {
     ...base,
@@ -81,5 +88,15 @@ describe('Logs', () => {
     expect(screen.queryByText('claude-opus-5-5')).not.toBeInTheDocument();
     expect(total('Calls')).toBe('1');
     expect(total('Input tokens')).toBe('1,200');
+  });
+
+  it('shows the tool definitions sent to Claude', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByText('claude-opus-5-5'));
+
+    const tools = screen.getByText('tools (1): list_participants');
+    await user.click(tools);
+    expect(tools.closest('details')?.textContent).toContain('"input_schema"');
   });
 });

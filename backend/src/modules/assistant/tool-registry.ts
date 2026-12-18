@@ -8,13 +8,17 @@
  *                    tool by name, run it, and turn whatever happens into a
  *                    tool_result for Claude.
  *
+ * execute() checks Claude's input against the tool's schema first, and only
+ * runs the tool if it is valid, so every run() can trust its input.
+ *
  * execute() never throws. A failed tool is still an answer for Claude
  * (is_error: true), so it can fix its call or tell the user.
  *
- * Not here yet (later steps): checking the input against the schema, time
- * limits and retries, roles, approval for writes, and logging.
+ * Not here yet (later steps): time limits and retries, roles, and approval
+ * for writes.
  */
 import type Anthropic from '@anthropic-ai/sdk';
+import { toApiSchema, validate } from './json-schema';
 import { AssistantTool, ToolContext, ToolInputError } from './tools';
 
 /** What happened for one tool_use block. */
@@ -56,9 +60,21 @@ export class ToolRegistry {
   /**
    * The tool definitions for the Claude request, always in the same order
    * (registration order), so the prompt prefix stays cacheable.
+   *
+   * strict: true makes the API guarantee the input's shape (types, required
+   * fields, enum values, no extra fields). Strict mode does not accept range
+   * and length rules, so Claude gets a copy without them; execute() still
+   * enforces them.
    */
   definitions(): Anthropic.Tool[] {
-    return [...this.tools.values()].map((t) => t.definition);
+    return [...this.tools.values()].map(({ definition: d }) => ({
+      name: d.name,
+      description: d.description,
+      input_schema: toApiSchema(
+        d.input_schema,
+      ) as unknown as Anthropic.Tool.InputSchema,
+      strict: true,
+    }));
   }
 
   /** Runs one tool call from Claude. Never throws. */
@@ -83,8 +99,18 @@ export class ToolRegistry {
         true,
       );
 
+    // Never trust a model's arguments: check them before anything runs.
+    // All problems are listed at once, so Claude can fix them in one retry.
+    const input = call.input ?? {};
+    const problems = validate(tool.definition.input_schema, input);
+    if (problems.length)
+      return record(
+        `Error: invalid input for ${call.name}. ${problems.join('; ')}. Nothing was run; fix the input and call it again.`,
+        true,
+      );
+
     try {
-      const result = await tool.run(call.input ?? {}, ctx);
+      const result = await tool.run(input, ctx);
       return record(toResultText(result), false);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);

@@ -163,14 +163,14 @@ describe('assistant tools', () => {
 
   describe('search_reports', () => {
     it("limits the search to the organisation's participants", async () => {
-      await tool('search_reports').run({ query: 'strengths', top_k: 50 }, C01);
+      await tool('search_reports').run({ query: 'strengths', top_k: 3 }, C01);
       const [query, topK, ids] = deps.searchReports.mock.calls[0] as [
         string,
         number,
         string[],
       ];
       expect(query).toBe('strengths');
-      expect(topK).toBe(8); // capped
+      expect(topK).toBe(3);
       const count = one<{ n: number }>(
         "SELECT COUNT(*) AS n FROM participants WHERE client_id = 'C-01'",
       ).n;
@@ -184,6 +184,30 @@ describe('assistant tools', () => {
       );
       expect(res).toEqual({ passages: [] });
       expect(deps.searchReports).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('list_participants name filter', () => {
+    it('finds people by part of their name, in any case', async () => {
+      const res = (await tool('list_participants').run(
+        { name: 'fELD' },
+        C01,
+      )) as {
+        rows: { participant_id: string; full_name: string }[];
+      };
+      expect(res.rows.length).toBeGreaterThan(0);
+      expect(res.rows.map((r) => r.participant_id)).toContain('P-1002');
+      for (const r of res.rows)
+        expect(r.full_name.toLowerCase()).toContain('feld');
+    });
+
+    it('treats % and _ as plain characters, not wildcards', async () => {
+      for (const name of ['%%', '__']) {
+        const res = (await tool('list_participants').run({ name }, C01)) as {
+          count: number;
+        };
+        expect(res.count).toBe(0);
+      }
     });
   });
 

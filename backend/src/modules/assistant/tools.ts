@@ -1,13 +1,14 @@
 /**
- * Module 5, step 1: the assistant's tools.
+ * Module 5: the assistant's tools.
  *
  * Each tool is two things kept side by side:
  *   - definition: what Claude sees (name, description, JSON schema)
  *   - run():      what our code does when Claude calls it
  *
- * Nothing calls these yet. Later steps add the registry and the chat loop
- * that send the definitions to Claude and run the tool it picks, then
- * validation, approval for send_reminder, and a page.
+ * The schema is the contract for the input. ToolRegistry.execute() checks
+ * Claude's input against it before run() is called, so run() can trust the
+ * types, required fields, enum values, ranges and lengths, and does not
+ * check them again.
  *
  * Rules every tool follows:
  * - The organisation comes from ctx (the request), never from Claude's input,
@@ -17,10 +18,10 @@
  * - A problem Claude can fix (unknown department, wrong participant) throws
  *   ToolInputError with a message that says what would work.
  */
-import type Anthropic from '@anthropic-ai/sdk';
 import type { DatabaseSync } from 'node:sqlite';
 import { ASSESSMENTS } from '../assessment-data/seed';
 import type { SqlAnswer } from '../sql/dto/sql.dto';
+import type { JsonSchema } from './json-schema';
 
 /** Who is asking. Set by our server from the request, never by Claude. */
 export interface ToolContext {
@@ -30,8 +31,25 @@ export interface ToolContext {
 /** Bad input or a broken business rule: Claude should fix the call. */
 export class ToolInputError extends Error {}
 
+/** What Claude is shown about a tool. */
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  input_schema: JsonSchema & { type: 'object' };
+}
+
 export interface AssistantTool<I = any> {
-  definition: Anthropic.Tool;
+  definition: ToolDefinition;
+  /**
+   * read: only looks things up, so it is safe to run again.
+   * write: changes something, so it is never retried automatically (a retry
+   * could do it twice).
+   */
+  effect: 'read' | 'write';
+  /** Stop waiting after this long. Default DEFAULT_TOOL_TIMEOUT_MS. */
+  timeoutMs?: number;
+  /** Extra tries after a temporary failure. Read tools only. Default 0. */
+  retries?: number;
   run(input: I, ctx: ToolContext): Promise<unknown>;
 }
 
@@ -74,6 +92,8 @@ export interface ToolDeps {
 export const CURRENT_CAMPAIGN_START = '2026-11-14';
 const ASSESSMENT_IDS = ASSESSMENTS.map((a) => a.id);
 const OPEN_STATUSES = ['not_started', 'in_progress'];
+/** Participant IDs look like P-1001. */
+const PARTICIPANT_ID = '^P-\\d{4}$';
 const placeholders = (n: number) => Array(n).fill('?').join(', ');
 
 type Row = Record<string, unknown>;
@@ -84,6 +104,7 @@ interface ListInput {
   status?:
     'not_completed' | 'not_started' | 'in_progress' | 'completed' | 'expired';
   department?: string;
+  name?: string;
   assessment_id?: string;
   campaign?: 'current' | 'all';
   limit?: number;
@@ -91,11 +112,16 @@ interface ListInput {
 
 export function listParticipantsTool(deps: ToolDeps): AssistantTool<ListInput> {
   return {
+    // Fast local queries.
+    effect: 'read',
+    timeoutMs: 5_000,
+    retries: 1,
     definition: {
       name: 'list_participants',
       description:
         "List the organisation's assessment assignments: who was asked to take which assessment and their status. " +
-        'Use it for who has or has not completed, who is in progress or expired, filtered by department, assessment or campaign. ' +
+        'Use it for who has or has not completed, who is in progress or expired, filtered by status, department, part of a name, assessment or campaign. ' +
+        'Also use it to find a participant ID from a name. ' +
         'Returns one row per assignment with participant_id, name, department, level, assessment, status and dates (at most `limit` rows, default 50, max 100). ' +
         'It does not return scores: use get_participant_scores. For counts, averages or anything these filters cannot express, use query_data.',
       input_schema: {
@@ -116,7 +142,16 @@ export function listParticipantsTool(deps: ToolDeps): AssistantTool<ListInput> {
           },
           department: {
             type: 'string',
+            minLength: 2,
+            maxLength: 60,
             description: "Department name, e.g. 'Finance'.",
+          },
+          name: {
+            type: 'string',
+            minLength: 2,
+            maxLength: 80,
+            description:
+              "All or part of a participant's name, any case, e.g. 'rowan' or 'Feld'.",
           },
           assessment_id: {
             type: 'string',
@@ -131,6 +166,8 @@ export function listParticipantsTool(deps: ToolDeps): AssistantTool<ListInput> {
           },
           limit: {
             type: 'integer',
+            minimum: 1,
+            maximum: 100,
             description: 'Maximum rows, 1-100. Default 50.',
           },
         },
@@ -167,6 +204,16 @@ export function listParticipantsTool(deps: ToolDeps): AssistantTool<ListInput> {
         where.push('p.department = ?');
         params.push(match);
       }
+      if (input.name) {
+        // Part of a name, any case. % and _ are wildcards in LIKE, so they
+        // are escaped to match only themselves.
+        const part = input.name
+          .trim()
+          .toLowerCase()
+          .replace(/[\\%_]/g, (c) => `\\${c}`);
+        where.push("LOWER(p.full_name) LIKE ? ESCAPE '\\'");
+        params.push(`%${part}%`);
+      }
       if (input.assessment_id) {
         where.push('a.assessment_id = ?');
         params.push(input.assessment_id);
@@ -175,7 +222,7 @@ export function listParticipantsTool(deps: ToolDeps): AssistantTool<ListInput> {
         where.push('a.assigned_on >= ?');
         params.push(CURRENT_CAMPAIGN_START);
       }
-      const limit = Math.min(Math.max(Math.trunc(input.limit ?? 50), 1), 100);
+      const limit = input.limit ?? 50; // 1-100: checked against the schema
 
       const rows = db
         .prepare(
@@ -204,6 +251,10 @@ export function participantScoresTool(
   deps: ToolDeps,
 ): AssistantTool<{ participant_id: string }> {
   return {
+    // Fast local queries.
+    effect: 'read',
+    timeoutMs: 5_000,
+    retries: 1,
     definition: {
       name: 'get_participant_scores',
       description:
@@ -216,7 +267,9 @@ export function participantScoresTool(
         properties: {
           participant_id: {
             type: 'string',
-            description: "Participant ID, e.g. 'P-1001'.",
+            pattern: PARTICIPANT_ID,
+            description:
+              "Participant ID, e.g. 'P-1001' (not a name: find IDs with list_participants).",
           },
         },
       },
@@ -273,6 +326,10 @@ export function queryDataTool(
   deps: ToolDeps,
 ): AssistantTool<{ question: string }> {
   return {
+    // Up to 3 Claude calls plus a query stopped at 5 s.
+    effect: 'read',
+    timeoutMs: 60_000,
+    retries: 1,
     definition: {
       name: 'query_data',
       description:
@@ -286,6 +343,8 @@ export function queryDataTool(
         properties: {
           question: {
             type: 'string',
+            minLength: 3,
+            maxLength: 500,
             description:
               "One self-contained question, e.g. 'Average Decision Quality score by department'.",
           },
@@ -315,6 +374,10 @@ export function searchReportsTool(
   deps: ToolDeps,
 ): AssistantTool<{ query: string; top_k?: number }> {
   return {
+    // Embeds the query (an outside service) and may rerank.
+    effect: 'read',
+    timeoutMs: 20_000,
+    retries: 2,
     definition: {
       name: 'search_reports',
       description:
@@ -327,11 +390,15 @@ export function searchReportsTool(
         properties: {
           query: {
             type: 'string',
+            minLength: 3,
+            maxLength: 300,
             description:
               "What to look for, with names spelled out, e.g. 'Avery Quinlan development areas'.",
           },
           top_k: {
             type: 'integer',
+            minimum: 1,
+            maximum: 8,
             description: 'Number of passages, 1-8. Default 5.',
           },
         },
@@ -350,8 +417,7 @@ export function searchReportsTool(
       // An empty filter would mean "no restriction", so stop here instead.
       if (ids.length === 0) return { passages: [] };
 
-      const topK = Math.min(Math.max(Math.trunc(top_k ?? 5), 1), 8);
-      const passages = await deps.searchReports(query, topK, ids);
+      const passages = await deps.searchReports(query, top_k ?? 5, ids);
       return {
         passages: passages.map((p) => ({
           ...p,
@@ -373,6 +439,10 @@ interface ReminderArgs {
 
 export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
   return {
+    // A write: never retried automatically.
+    effect: 'write',
+    timeoutMs: 10_000,
+    retries: 0,
     definition: {
       name: 'send_reminder',
       description:
@@ -385,7 +455,10 @@ export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
         properties: {
           participant_ids: {
             type: 'array',
-            items: { type: 'string' },
+            minItems: 1,
+            maxItems: 25,
+            uniqueItems: true,
+            items: { type: 'string', pattern: PARTICIPANT_ID },
             description: "1-25 participant IDs, e.g. ['P-1001', 'P-1042'].",
           },
           assessment_id: {
@@ -396,6 +469,8 @@ export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
           },
           message: {
             type: 'string',
+            minLength: 1,
+            maxLength: 400,
             description:
               'Message text if the user gave one. Leave out for the standard reminder.',
           },
@@ -405,9 +480,8 @@ export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
 
     async run(input, ctx) {
       const db = deps.db();
-      const ids = [...new Set(input.participant_ids)];
-      if (ids.length === 0 || ids.length > 25)
-        throw new ToolInputError('Give between 1 and 25 participant IDs.');
+      // 1-25 unique IDs in the right format: checked against the schema.
+      const ids = input.participant_ids;
 
       // Every ID must belong to this organisation; otherwise change nothing.
       const found = (

@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { seedAssessmentDatabase } from '../assessment-data/seed';
+import { validate } from './json-schema';
 import {
   MAX_RESULT_CHARS,
   ToolRegistry,
@@ -121,6 +122,96 @@ describe('ToolRegistry', () => {
     expect(r.isError).toBe(false);
     expect(JSON.parse(r.output)).toMatchObject({ count: 3, truncated: true });
     db.close();
+  });
+});
+
+describe('ToolRegistry input validation', () => {
+  const strictTool = (run: AssistantTool['run']): AssistantTool => ({
+    definition: {
+      name: 'pick',
+      description: 'Test tool with rules',
+      input_schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: {
+          id: { type: 'string', pattern: '^P-\\d{4}$' },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+          status: { type: 'string', enum: ['open', 'done'] },
+        },
+      },
+    },
+    run,
+  });
+
+  it('does not run the tool when the input is invalid, and lists every problem', async () => {
+    const run = jest.fn();
+    const reg = new ToolRegistry().register(strictTool(run));
+
+    const r = await reg.execute(
+      call('pick', {
+        id: 'Rowan',
+        limit: 500,
+        status: 'closed',
+        client_id: 'C-02',
+      }),
+      ctx,
+    );
+
+    expect(run).not.toHaveBeenCalled();
+    expect(r.isError).toBe(true);
+    expect(r.output).toMatch(/^Error: invalid input for pick\./);
+    expect(r.output).toContain('id: "Rowan" does not match the format');
+    expect(r.output).toContain('limit: must be at most 100');
+    expect(r.output).toContain('status: must be one of open, done');
+    expect(r.output).toContain('client_id: is not a known field');
+    expect(r.output).toMatch(/Nothing was run; fix the input/);
+  });
+
+  it('reports a missing required field', async () => {
+    const reg = new ToolRegistry().register(strictTool(jest.fn()));
+    const r = await reg.execute(call('pick', {}), ctx);
+    expect(r.output).toContain('id: is required');
+  });
+
+  it('runs the tool when the input is valid', async () => {
+    const run = jest.fn().mockResolvedValue('ok');
+    const reg = new ToolRegistry().register(strictTool(run));
+    const r = await reg.execute(call('pick', { id: 'P-1001', limit: 5 }), ctx);
+    expect(r.isError).toBe(false);
+    expect(run).toHaveBeenCalledWith({ id: 'P-1001', limit: 5 }, ctx);
+  });
+
+  it('sends Claude strict definitions without the rules strict mode does not accept', () => {
+    const [def] = new ToolRegistry()
+      .register(strictTool(jest.fn()))
+      .definitions();
+    expect(def.strict).toBe(true);
+    expect(def.input_schema).toEqual({
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: { type: 'string' },
+        limit: { type: 'integer' },
+        status: { type: 'string', enum: ['open', 'done'] },
+      },
+    });
+  });
+
+  it('gives every real tool a schema that rejects unknown fields', () => {
+    const tools = buildAssistantTools({
+      db: jest.fn(),
+      askData: jest.fn(),
+      searchReports: jest.fn(),
+      queueReminders: jest.fn(),
+    });
+    for (const t of tools) {
+      expect(t.definition.input_schema.additionalProperties).toBe(false);
+      expect(
+        validate(t.definition.input_schema, { client_id: 'C-02' }),
+      ).toContain('client_id: is not a known field');
+    }
   });
 });
 

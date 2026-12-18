@@ -174,6 +174,36 @@ describe('AssistantService chat loop', () => {
     expect(first.content).toMatch(/Departments here:/);
   });
 
+  it('rejects invalid input before running, and Claude fixes it', async () => {
+    claudeReplies(
+      message(
+        [
+          toolUse('toolu_1', 'get_participant_scores', {
+            participant_id: 'Rowan Feld',
+          }),
+        ],
+        'tool_use',
+      ),
+      message(
+        [toolUse('toolu_2', 'list_participants', { name: 'Rowan' })],
+        'tool_use',
+      ),
+      message([text('Rowan is P-1002.')], 'end_turn'),
+    );
+
+    const reply = await ask("Rowan's scores?");
+
+    expect(reply.toolCalls.map((c) => [c.name, c.isError])).toEqual([
+      ['get_participant_scores', true],
+      ['list_participants', false],
+    ]);
+    const [first] = sent[1].messages[2]
+      .content as Anthropic.ToolResultBlockParam[];
+    expect(first.is_error).toBe(true);
+    expect(first.content).toMatch(/invalid input for get_participant_scores/);
+    expect(first.content).toMatch(/does not match the format/);
+  });
+
   it('reports send_reminder as unavailable for now', async () => {
     const open = (
       db

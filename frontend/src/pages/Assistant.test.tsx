@@ -46,6 +46,7 @@ describe('Assistant page', () => {
           output: '{"count":1}',
           isError: false,
           durationMs: 3,
+          attempts: 2,
           turn: 1,
         },
         {
@@ -54,6 +55,7 @@ describe('Assistant page', () => {
           output: 'Error: No department "Astrology".',
           isError: true,
           durationMs: 2,
+          attempts: 0,
           turn: 1,
         },
       ],
@@ -78,6 +80,9 @@ describe('Assistant page', () => {
     expect(screen.getByText(/Used 2 tool calls in 1 round · 2 Claude calls/)).toBeInTheDocument();
     expect(screen.getByText('· 1 error')).toBeInTheDocument();
     expect(screen.getByText('Round 1')).toBeInTheDocument();
+    // Retries and rejected input are visible on each call.
+    expect(screen.getByText(/2 tries · 3 ms/)).toBeInTheDocument();
+    expect(screen.getByText(/error · not run · 2 ms/)).toBeInTheDocument();
   });
 
   it('sends the earlier turns with a follow-up question', async () => {

@@ -51,6 +51,8 @@ function ToolCall({ call }: { call: ToolCallView }) {
         <code className='text-xs font-semibold text-gray-800'>{call.name}</code>
         <span className={`text-xs ${call.isError ? 'text-red-700' : 'text-gray-400'}`}>
           {call.isError ? 'error · ' : ''}
+          {call.attempts === 0 && 'not run · '}
+          {call.attempts > 1 && `${call.attempts} tries · `}
           {call.durationMs} ms
         </span>
       </div>

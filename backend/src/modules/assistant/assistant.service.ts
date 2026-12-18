@@ -128,6 +128,7 @@ export class AssistantService {
           output: r.output,
           isError: r.isError,
           durationMs: r.durationMs,
+          attempts: r.attempts,
           turn: reply.turns,
         });
       }
@@ -177,6 +178,7 @@ export class AssistantService {
       messages: [
         { role: 'client', content: ctx.clientId },
         { role: 'input', content: r.input },
+        { role: 'attempts', content: r.attempts },
       ],
       response: r.output,
       durationMs: r.durationMs,

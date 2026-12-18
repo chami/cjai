@@ -43,6 +43,11 @@ export class ToolCallView {
   @ApiProperty() output!: string;
   @ApiProperty() isError!: boolean;
   @ApiProperty() durationMs!: number;
+  @ApiProperty({
+    description:
+      'Times the tool ran: more than 1 after retries, 0 if the input was rejected',
+  })
+  attempts!: number;
   @ApiProperty({ description: 'Which Claude call (1, 2, …) asked for it' })
   turn!: number;
 }

@@ -1,7 +1,12 @@
+import {
+  BadGatewayException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { DatabaseSync } from 'node:sqlite';
 import { seedAssessmentDatabase } from '../assessment-data/seed';
 import { validate } from './json-schema';
 import {
+  isTemporary,
   MAX_RESULT_CHARS,
   ToolRegistry,
   toResultText,
@@ -10,7 +15,13 @@ import {
 import { AssistantTool, buildAssistantTools, ToolInputError } from './tools';
 
 /** A minimal tool for testing the registry on its own. */
-const fakeTool = (name: string, run: AssistantTool['run']): AssistantTool => ({
+const fakeTool = (
+  name: string,
+  run: AssistantTool['run'],
+  extra: Partial<AssistantTool> = {},
+): AssistantTool => ({
+  effect: 'read',
+  ...extra,
   definition: {
     name,
     description: `Test tool ${name}`,
@@ -127,6 +138,7 @@ describe('ToolRegistry', () => {
 
 describe('ToolRegistry input validation', () => {
   const strictTool = (run: AssistantTool['run']): AssistantTool => ({
+    effect: 'read',
     definition: {
       name: 'pick',
       description: 'Test tool with rules',
@@ -215,6 +227,110 @@ describe('ToolRegistry input validation', () => {
   });
 });
 
+describe('ToolRegistry time limits and retries', () => {
+  // retryDelayMs 0: no real waiting in tests.
+  const registry = (...tools: AssistantTool[]) =>
+    new ToolRegistry(0).register(...tools);
+  const never = () => new Promise<never>(() => {});
+
+  it('stops waiting for a slow tool and tells Claude to narrow the request', async () => {
+    const reg = registry(fakeTool('slow', never, { timeoutMs: 20 }));
+    const r = await reg.execute(call('slow'), ctx);
+    expect(r.isError).toBe(true);
+    expect(r.attempts).toBe(1); // a timeout is not retried
+    expect(r.output).toBe(
+      'Error: slow took longer than 0.02 s and was stopped. Try a narrower request (fewer rows, a more specific question), or tell the user it is slow right now.',
+    );
+  });
+
+  it('warns that a write that timed out may have happened', async () => {
+    const reg = registry(
+      fakeTool('remind', never, { effect: 'write', timeoutMs: 20 }),
+    );
+    const r = await reg.execute(call('remind'), ctx);
+    expect(r.output).toMatch(
+      /may or may not have been done; do not call it again/,
+    );
+  });
+
+  it('retries a read tool after a temporary failure', async () => {
+    const run = jest
+      .fn()
+      .mockRejectedValueOnce(new BadGatewayException('Claude request failed'))
+      .mockResolvedValueOnce({ ok: true });
+    const reg = registry(fakeTool('read', run, { retries: 2 }));
+
+    const r = await reg.execute(call('read'), ctx);
+
+    expect(r).toMatchObject({
+      isError: false,
+      output: '{"ok":true}',
+      attempts: 2,
+    });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up after the allowed retries and says how many tries it took', async () => {
+    const run = jest.fn().mockRejectedValue(new BadGatewayException('down'));
+    const reg = registry(fakeTool('read', run, { retries: 2 }));
+
+    const r = await reg.execute(call('read'), ctx);
+
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(r.attempts).toBe(3);
+    expect(r.output).toBe(
+      'Error: the tool failed after 3 tries (down). Do not retry the same call; tell the user it is unavailable.',
+    );
+  });
+
+  it('never retries a write tool', async () => {
+    const run = jest.fn().mockRejectedValue(new BadGatewayException('down'));
+    const reg = registry(
+      fakeTool('write', run, { effect: 'write', retries: 3 }),
+    );
+    const r = await reg.execute(call('write'), ctx);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(r.attempts).toBe(1);
+  });
+
+  it('does not retry errors a retry cannot fix', async () => {
+    for (const error of [
+      new ToolInputError('No department "X".'),
+      new ServiceUnavailableException('Claude is not configured'),
+      new Error('bug'),
+    ]) {
+      const run = jest.fn().mockRejectedValue(error);
+      const reg = registry(fakeTool('read', run, { retries: 3 }));
+      await reg.execute(call('read'), ctx);
+      expect(run).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('counts 0 attempts when the input was rejected', async () => {
+    const run = jest.fn();
+    const reg = registry(fakeTool('a', run));
+    const r = await reg.execute(call('a', 'not an object'), ctx);
+    expect(r.attempts).toBe(0);
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('isTemporary', () => {
+  it('is true for rate limits, upstream failures and dropped connections', () => {
+    expect(isTemporary(new BadGatewayException())).toBe(true);
+    expect(isTemporary({ status: 429 })).toBe(true);
+    expect(isTemporary({ status: 500 })).toBe(true);
+    expect(isTemporary({ code: 'ECONNRESET' })).toBe(true);
+  });
+
+  it('is false for everything else', () => {
+    expect(isTemporary(new ServiceUnavailableException())).toBe(false);
+    expect(isTemporary({ status: 400 })).toBe(false);
+    expect(isTemporary(new Error('x'))).toBe(false);
+    expect(isTemporary(null)).toBe(false);
+  });
+});
+
 describe('toResultText', () => {
   it('keeps strings and turns everything else into JSON', () => {
     expect(toResultText('hi')).toBe('hi');
@@ -239,6 +355,7 @@ describe('toToolResult', () => {
         output: 'Error: x',
         isError: true,
         durationMs: 1,
+        attempts: 1,
       }),
     ).toEqual({
       type: 'tool_result',

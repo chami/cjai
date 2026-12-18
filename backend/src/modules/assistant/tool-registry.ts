@@ -11,13 +11,19 @@
  * execute() checks Claude's input against the tool's schema first, and only
  * runs the tool if it is valid, so every run() can trust its input.
  *
+ * Then it runs the tool with a time limit. A read tool that fails for a
+ * temporary reason (rate limit, a service that is briefly down) is tried
+ * again after a short, growing wait. A write tool is never retried
+ * automatically: the first try may have worked before it failed, and a
+ * retry would do it twice.
+ *
  * execute() never throws. A failed tool is still an answer for Claude
  * (is_error: true), so it can fix its call or tell the user.
  *
- * Not here yet (later steps): time limits and retries, roles, and approval
- * for writes.
+ * Not here yet (later steps): roles, and approval for writes.
  */
 import type Anthropic from '@anthropic-ai/sdk';
+import { HttpException } from '@nestjs/common';
 import { toApiSchema, validate } from './json-schema';
 import { AssistantTool, ToolContext, ToolInputError } from './tools';
 
@@ -29,14 +35,68 @@ export interface ToolCallRecord {
   /** The text Claude gets back. */
   output: string;
   isError: boolean;
+  /** Including retries and the waits between them. */
   durationMs: number;
+  /** How many times run() was called: 0 if the input was rejected. */
+  attempts: number;
 }
 
 /** Longer results are cut: every character costs tokens. */
 export const MAX_RESULT_CHARS = 8_000;
+/** For tools that do not set their own time limit. */
+export const DEFAULT_TOOL_TIMEOUT_MS = 15_000;
+
+/** A tool did not finish in time. */
+export class ToolTimeoutError extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(`took longer than ${timeoutMs / 1000} s and was stopped`);
+  }
+}
+
+/**
+ * Worth trying again: the same call may well work a moment later.
+ * 429 = rate limited; 500/502/504 = a service (Claude, the embedding model)
+ * failed or timed out; network errors = the connection dropped.
+ * Not 503 here: this app uses it for "not configured", which a retry will
+ * not fix. Not a ToolTimeoutError: a slow query will be slow again.
+ */
+export function isTemporary(e: unknown): boolean {
+  const status =
+    e instanceof HttpException
+      ? e.getStatus()
+      : (e as { status?: unknown } | null)?.status;
+  if (status === 429 || status === 500 || status === 502 || status === 504)
+    return true;
+  const code = (e as { code?: unknown } | null)?.code;
+  return (
+    code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'ECONNREFUSED'
+  );
+}
+
+/**
+ * Resolves or rejects like `work`, or rejects with ToolTimeoutError after ms.
+ * It stops waiting; it cannot stop the work itself (JavaScript has no way to
+ * kill a promise). Tools that must really stop, like query_data's SQL, do it
+ * themselves (the query runs in a child process that is killed).
+ */
+export function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ToolTimeoutError(ms)), ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class ToolRegistry {
   private readonly tools = new Map<string, AssistantTool>();
+
+  /**
+   * @param retryDelayMs wait before the first retry; it doubles each time
+   *   (300 ms, 600 ms, …). Tests pass 0.
+   */
+  constructor(private readonly retryDelayMs = 300) {}
 
   /** Adds tools. Two tools with one name would be ambiguous, so that throws. */
   register(...tools: AssistantTool[]): this {
@@ -83,6 +143,7 @@ export class ToolRegistry {
     ctx: ToolContext,
   ): Promise<ToolCallRecord> {
     const started = Date.now();
+    let attempts = 0;
     const record = (output: string, isError: boolean): ToolCallRecord => ({
       toolUseId: call.id,
       name: call.name,
@@ -90,6 +151,7 @@ export class ToolRegistry {
       output,
       isError,
       durationMs: Date.now() - started,
+      attempts,
     });
 
     const tool = this.tools.get(call.name);
@@ -109,21 +171,37 @@ export class ToolRegistry {
         true,
       );
 
-    try {
-      const result = await tool.run(input, ctx);
-      return record(toResultText(result), false);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      // A ToolInputError is written for Claude: pass it on as it is.
-      // Anything else is a bug or an outage: say so, so Claude does not keep
-      // retrying the same call.
-      return record(
-        e instanceof ToolInputError
-          ? `Error: ${message}`
-          : `Error: the tool failed (${message}). Do not retry the same call; tell the user it is unavailable.`,
-        true,
-      );
+    const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+    // Only reads are retried: running a write twice could do it twice.
+    const maxAttempts = 1 + (tool.effect === 'read' ? (tool.retries ?? 0) : 0);
+
+    for (;;) {
+      attempts++;
+      try {
+        const result = await withTimeout(tool.run(input, ctx), timeoutMs);
+        return record(toResultText(result), false);
+      } catch (e) {
+        if (attempts < maxAttempts && isTemporary(e)) {
+          await sleep(this.retryDelayMs * 2 ** (attempts - 1));
+          continue;
+        }
+        return record(this.errorText(e, tool, attempts), true);
+      }
     }
+  }
+
+  /** What Claude is told when a tool fails for good. */
+  private errorText(e: unknown, tool: AssistantTool, attempts: number) {
+    const message = e instanceof Error ? e.message : String(e);
+    // Written for Claude by the tool: pass it on as it is.
+    if (e instanceof ToolInputError) return `Error: ${message}`;
+    const tries = attempts > 1 ? ` after ${attempts} tries` : '';
+    if (e instanceof ToolTimeoutError)
+      return tool.effect === 'write'
+        ? `Error: ${tool.definition.name} ${message}. It may or may not have been done; do not call it again. Tell the user to check before trying again.`
+        : `Error: ${tool.definition.name} ${message}${tries}. Try a narrower request (fewer rows, a more specific question), or tell the user it is slow right now.`;
+    // A bug or an outage: say so, so Claude does not keep trying.
+    return `Error: the tool failed${tries} (${message}). Do not retry the same call; tell the user it is unavailable.`;
   }
 }
 

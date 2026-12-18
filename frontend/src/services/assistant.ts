@@ -12,6 +12,8 @@ export interface ToolCallView {
   output: string;
   isError: boolean;
   durationMs: number;
+  /** Times the tool ran: more than 1 after retries, 0 if the input was rejected. */
+  attempts: number;
   /** Which Claude call (1, 2, …) asked for it. */
   turn: number;
 }

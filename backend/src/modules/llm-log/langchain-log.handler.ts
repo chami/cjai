@@ -1,6 +1,7 @@
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { LLMResult } from '@langchain/core/outputs';
+import { systemOf, textOf } from './instrument';
 import { LlmLogStore } from './llm-log.store';
 
 interface Pending {
@@ -8,6 +9,7 @@ interface Pending {
   model: string;
   system: string | null;
   messages: { role: string; content: unknown }[];
+  tools?: unknown[];
 }
 
 const ROLE: Record<string, string> = { human: 'user', ai: 'assistant' };
@@ -29,13 +31,16 @@ export class LangChainLogHandler extends BaseCallbackHandler {
     extraParams?: Record<string, unknown>,
   ) {
     const params = extraParams?.invocation_params as
-      { model?: string } | undefined;
+      { model?: string; tools?: unknown[] } | undefined;
     const sent = messages[0] ?? [];
     const system = sent.find((m) => m.type === 'system');
     this.pending.set(runId, {
       t0: Date.now(),
       model: params?.model ?? 'unknown',
-      system: system ? String(system.content) : null,
+      // The system prompt may be content blocks (for caching), not a string.
+      system: system ? systemOf(system.content) : null,
+      // Tools bound with bindTools() arrive in the request parameters.
+      tools: params?.tools,
       messages: sent
         .filter((m) => m.type !== 'system')
         .map((m) => ({ role: ROLE[m.type] ?? m.type, content: m.content })),
@@ -49,6 +54,8 @@ export class LangChainLogHandler extends BaseCallbackHandler {
       | {
           text?: string;
           message?: {
+            content?: unknown;
+            tool_calls?: { name: string; args: unknown }[];
             usage_metadata?: {
               input_tokens: number;
               output_tokens: number;
@@ -67,7 +74,8 @@ export class LangChainLogHandler extends BaseCallbackHandler {
       model: p.model,
       system: p.system,
       messages: p.messages,
-      response: gen?.text ?? '',
+      tools: p.tools,
+      response: responseText(gen),
       // LangChain adds cache tokens into input_tokens; split them out so the
       // columns mean the same as for direct Claude calls.
       inputTokens: usage && usage.input_tokens - cacheRead - cacheWrite,
@@ -86,6 +94,7 @@ export class LangChainLogHandler extends BaseCallbackHandler {
       model: p.model,
       system: p.system,
       messages: p.messages,
+      tools: p.tools,
       durationMs: Date.now() - p.t0,
       status: 'error',
       error: err instanceof Error ? err.message : String(err),
@@ -97,4 +106,31 @@ export class LangChainLogHandler extends BaseCallbackHandler {
     this.pending.delete(runId);
     return p;
   }
+}
+
+/**
+ * The reply as text, tool calls included ("[tool_use name] {args}"), so a
+ * reply that only calls tools is not logged as empty.
+ */
+function responseText(
+  gen:
+    | {
+        text?: string;
+        message?: {
+          content?: unknown;
+          tool_calls?: { name: string; args: unknown }[];
+        };
+      }
+    | undefined,
+): string {
+  const msg = gen?.message;
+  if (!msg) return gen?.text ?? '';
+  const text =
+    typeof msg.content === 'string' ? msg.content : textOf(msg.content);
+  // tool_use blocks in the content are already in textOf's output.
+  if (Array.isArray(msg.content) || !msg.tool_calls?.length) return text;
+  const calls = msg.tool_calls.map(
+    (c) => `[tool_use ${c.name}] ${JSON.stringify(c.args ?? {}, null, 2)}`,
+  );
+  return [text, ...calls].filter(Boolean).join('\n\n');
 }

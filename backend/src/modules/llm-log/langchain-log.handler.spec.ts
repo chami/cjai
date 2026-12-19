@@ -1,3 +1,4 @@
+import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import type { LLMResult } from '@langchain/core/outputs';
 import { ConfigService } from '@nestjs/config';
 import { LangChainLogHandler } from './langchain-log.handler';
@@ -39,5 +40,59 @@ describe('LangChainLogHandler', () => {
       cacheWriteTokens: 10,
     });
     logs.onModuleDestroy();
+  });
+
+  it('logs tools, a cached system prompt and a tool-only reply', () => {
+    const logs = new LlmLogStore({
+      get: () => ':memory:',
+    } as unknown as ConfigService);
+    const handler = new LangChainLogHandler(logs);
+    const tools = [
+      { name: 'list_participants', input_schema: { type: 'object' } },
+    ];
+    handler.handleChatModelStart(
+      {},
+      [
+        [
+          new SystemMessage({
+            content: [
+              {
+                type: 'text',
+                text: 'You are the assistant.',
+                cache_control: { type: 'ephemeral' },
+              },
+            ],
+          }),
+          new HumanMessage('Who is Rowan?'),
+        ],
+      ],
+      'run-2',
+      undefined,
+      { invocation_params: { model: 'claude-sonnet-5-5', tools } },
+    );
+    handler.handleLLMEnd(
+      {
+        generations: [
+          [
+            {
+              text: '',
+              message: {
+                content: '',
+                tool_calls: [
+                  { name: 'list_participants', args: { name: 'Rowan' } },
+                ],
+              },
+            },
+          ],
+        ],
+      } as unknown as LLMResult,
+      'run-2',
+    );
+    const [log] = logs.list();
+    expect(log.system).toBe('You are the assistant.');
+    expect(log.tools).toEqual(tools);
+    expect(log.response).toBe(
+      '[tool_use list_participants] {\n  "name": "Rowan"\n}',
+    );
   });
 });

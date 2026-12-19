@@ -7,6 +7,7 @@ import { AssistantModule } from './modules/assistant/assistant.module';
 import { ClaudeModule } from './modules/claude/claude.module';
 import { DocumentsModule } from './modules/documents/documents.module';
 import { ImagesModule } from './modules/images/images.module';
+import { LangChainAssistantModule } from './modules/langchain-assistant/langchain-assistant.module';
 import { LangChainModule } from './modules/langchain/langchain.module';
 import { LlmLogModule } from './modules/llm-log/llm-log.module';
 import { RagModule } from './modules/rag/rag.module';
@@ -24,6 +25,7 @@ import { SqlModule } from './modules/sql/sql.module';
     LangChainModule,
     SqlModule,
     AssistantModule,
+    LangChainAssistantModule,
   ],
   controllers: [HealthController],
 })

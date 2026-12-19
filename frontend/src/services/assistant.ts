@@ -80,6 +80,32 @@ export const rejectAction = (id: string, clientId: string, role: Role) =>
     .post<ActionView>(`/assistant/actions/${id}/reject`, {}, headers(clientId, role))
     .then((r) => r.data);
 
+/** What the chat page needs from a backend: chat, approve, reject. */
+export interface AssistantApi {
+  chat: (messages: ChatMessage[], clientId: string, role: Role) => Promise<AssistantReply>;
+  approve: (id: string, clientId: string, role: Role) => Promise<ActionView>;
+  reject: (id: string, clientId: string, role: Role) => Promise<ActionView>;
+}
+
+/**
+ * The same assistant built with LangChain: its own endpoints under
+ * /langchain-assistant, with the same request and reply shapes.
+ */
+export const langchainAssistantApi: AssistantApi = {
+  chat: (messages, clientId, role) =>
+    api
+      .post<AssistantReply>('/langchain-assistant/chat', { messages }, headers(clientId, role))
+      .then((r) => r.data),
+  approve: (id, clientId, role) =>
+    api
+      .post<ActionView>(`/langchain-assistant/actions/${id}/approve`, {}, headers(clientId, role))
+      .then((r) => r.data),
+  reject: (id, clientId, role) =>
+    api
+      .post<ActionView>(`/langchain-assistant/actions/${id}/reject`, {}, headers(clientId, role))
+      .then((r) => r.data),
+};
+
 /** A question on the page, and its reply once it has one. */
 export interface ChatEntry {
   question: string;

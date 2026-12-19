@@ -12,6 +12,8 @@ import { AssistantStore } from './assistant.store';
   // DocumentsModule gives document search (search_reports).
   imports: [ClaudeModule, SqlModule, DocumentsModule],
   providers: [AssistantStore, AssistantService],
+  // The LangChain version reuses the same tools, approvals and reminders.
+  exports: [AssistantService, AssistantStore],
   controllers: [AssistantController],
 })
 export class AssistantModule {}

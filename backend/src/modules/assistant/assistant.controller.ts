@@ -17,7 +17,7 @@ import { Role, ROLES, ToolContext } from './tools';
  * Who is calling: organisation and role, from headers until there is a
  * login. Everything after this trusts only this context, never Claude.
  */
-function contextFrom(
+export function contextFrom(
   clientId: string | undefined,
   role: string | undefined,
 ): ToolContext {

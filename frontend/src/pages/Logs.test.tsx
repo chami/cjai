@@ -14,6 +14,7 @@ const base: Omit<LlmLog, 'id' | 'kind' | 'model' | 'inputTokens' | 'outputTokens
   error: null,
   cacheReadTokens: null,
   cacheWriteTokens: null,
+  costUsd: null,
 };
 
 const LOGS: LlmLog[] = [
@@ -33,6 +34,7 @@ const LOGS: LlmLog[] = [
     inputTokens: 86,
     outputTokens: 241,
     cacheReadTokens: 3100,
+    costUsd: 0.00579,
     tools: [
       {
         name: 'list_participants',
@@ -77,6 +79,9 @@ describe('Logs', () => {
     expect(total('Input tokens')).toBe('1,286');
     expect(total('Output tokens')).toBe('241');
     expect(total('Cache read')).toBe('3,100');
+    // Price per call, and the total of the known prices.
+    expect(within(row).getByText('$0.0058')).toBeInTheDocument();
+    expect(total('Est. cost')).toBe('$0.0058');
   });
 
   it('totals only the filtered calls', async () => {

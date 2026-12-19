@@ -33,6 +33,8 @@ export interface LlmLog {
   durationMs: number;
   status: 'ok' | 'error';
   error: string | null;
+  /** Estimated USD price: 0 for local models, null when unknown (tools, unpriced models). */
+  costUsd?: number | null;
 }
 
 export const listLogs = () => api.get<LlmLog[]>('/llm-logs').then((r) => r.data);

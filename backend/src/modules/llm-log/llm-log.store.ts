@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { mkdirSync } from 'fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname } from 'path';
+import { callCost } from '../claude/pricing';
 
 /**
  * What was called: a chat model, a tool the app ran for a model, an
@@ -50,6 +51,11 @@ export interface LlmLogEntry {
   durationMs: number;
   status: 'ok' | 'error';
   error: string | null;
+  /**
+   * Estimated price in USD from the token counts and the price table.
+   * 0 for local models (Ollama); null when unknown (tools, unpriced models).
+   */
+  costUsd: number | null;
 }
 
 /** SQLite table of every request sent to an AI model, with its response. */
@@ -193,6 +199,7 @@ export class LlmLogStore implements OnModuleDestroy {
       durationMs: r.duration_ms as number,
       status: r.status as LlmLogEntry['status'],
       error: (r.error as string | null) ?? null,
+      costUsd: priceOf(r),
     }));
   }
 
@@ -212,4 +219,17 @@ export class LlmLogStore implements OnModuleDestroy {
   onModuleDestroy() {
     this.db.close();
   }
+}
+
+/** Price of a logged call, worked out when listing so price changes apply. */
+function priceOf(r: Record<string, unknown>): number | null {
+  const model = r.model as string;
+  if (model.startsWith('ollama:')) return 0; // runs locally: free
+  if ((r.kind ?? 'llm') !== 'llm') return null; // tools; embedding/rerank prices are not in the table
+  return callCost(model, {
+    inputTokens: r.input_tokens as number | null,
+    outputTokens: r.output_tokens as number | null,
+    cacheReadTokens: r.cache_read_tokens as number | null,
+    cacheWriteTokens: r.cache_write_tokens as number | null,
+  });
 }

@@ -12,6 +12,26 @@ const KINDS: { kind: LlmCallKind; label: string; badge: string }[] = [
 ];
 const fmt = (n: number) => n.toLocaleString();
 
+/** Small prices need more decimals: $0.0123, $1.25. */
+const usd = (n: number) =>
+  n === 0 ? '$0' : n < 0.0001 ? '<$0.0001' : `$${n.toFixed(n < 1 ? 4 : 2)}`;
+
+/** Price of one call, or why there is none. */
+function Price({ log }: { log: LlmLog }) {
+  if (log.costUsd == null)
+    return (
+      <span
+        className='text-gray-400'
+        title={
+          log.kind === 'llm' ? 'Model not in the price table' : 'No price for this kind of call'
+        }
+      >
+        -
+      </span>
+    );
+  return <span title={`$${log.costUsd.toFixed(6)}`}>{usd(log.costUsd)}</span>;
+}
+
 /** Tokens for one call: "in / out", plus cache use when there was any. */
 function Tokens({ log }: { log: LlmLog }) {
   const { inputTokens: i, outputTokens: o, cacheReadTokens: r, cacheWriteTokens: w } = log;
@@ -40,14 +60,19 @@ function Totals({ logs }: { logs: LlmLog[] }) {
     ['Cache read', sum((l) => l.cacheReadTokens)],
     ['Cache write', sum((l) => l.cacheWriteTokens)],
   ] as const;
+  const cost = sum((l) => l.costUsd ?? null);
   return (
-    <dl className='mb-4 grid grid-cols-5 gap-3'>
+    <dl className='mb-4 grid grid-cols-6 gap-3'>
       {items.map(([label, value]) => (
         <div key={label} className='rounded border bg-white px-3 py-2'>
           <dt className='text-xs text-gray-500'>{label}</dt>
           <dd className='text-lg font-semibold tabular-nums'>{fmt(value)}</dd>
         </div>
       ))}
+      <div className='rounded border bg-white px-3 py-2' title='Estimated from the token counts'>
+        <dt className='text-xs text-gray-500'>Est. cost</dt>
+        <dd className='text-lg font-semibold tabular-nums'>{usd(cost)}</dd>
+      </div>
     </dl>
   );
 }
@@ -159,6 +184,9 @@ export default function Logs() {
               <th className='p-2 text-right' title='Input excludes cached prompt tokens'>
                 Tokens in / out
               </th>
+              <th className='p-2 text-right' title='Estimated from tokens and list prices'>
+                Price
+              </th>
               <th className='p-2 text-right'>Duration</th>
               <th className='p-2'>Status</th>
               <th className='p-2' />
@@ -191,6 +219,9 @@ export default function Logs() {
                     <td className='whitespace-nowrap p-2 text-right'>
                       <Tokens log={l} />
                     </td>
+                    <td className='whitespace-nowrap p-2 text-right tabular-nums'>
+                      <Price log={l} />
+                    </td>
                     <td className='whitespace-nowrap p-2 text-right'>
                       {(l.durationMs / 1000).toFixed(1)}s
                     </td>
@@ -212,7 +243,7 @@ export default function Logs() {
                   </tr>
                   {isOpen && (
                     <tr className='border-t bg-white'>
-                      <td colSpan={8}>
+                      <td colSpan={9}>
                         <Detail log={l} />
                       </td>
                     </tr>

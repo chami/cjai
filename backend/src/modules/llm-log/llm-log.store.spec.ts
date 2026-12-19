@@ -144,3 +144,36 @@ describe('LlmLogStore tools', () => {
     expect(store.list().map((l) => l.tools)).toEqual([null, null]);
   });
 });
+
+describe('LlmLogStore prices', () => {
+  const make = () =>
+    new LlmLogStore({ get: () => ':memory:' } as unknown as ConfigService);
+  const base = { messages: [], durationMs: 1, status: 'ok' as const };
+
+  it('adds an estimated price to each listed call', () => {
+    const store = make();
+    store.record({
+      ...base,
+      model: 'claude-opus-5-5',
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 2000,
+    });
+    const [log] = store.list();
+    // 1000 x $4 + 200 x $20 + 2000 x $0.20, per million tokens
+    expect(log.costUsd).toBeCloseTo(0.0084, 10);
+  });
+
+  it('is 0 for local models and null when there is no price', () => {
+    const store = make();
+    store.record({
+      ...base,
+      kind: 'embedding',
+      model: 'ollama:nomic-embed-text',
+      inputTokens: 50,
+    });
+    store.record({ ...base, kind: 'tool', model: 'list_participants' });
+    store.record({ ...base, model: 'some-unknown-model', inputTokens: 10 });
+    expect(store.list().map((l) => l.costUsd)).toEqual([null, null, 0]);
+  });
+});

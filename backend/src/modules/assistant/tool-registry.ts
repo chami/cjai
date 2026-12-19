@@ -24,10 +24,14 @@
  * Claude only those tools, and execute() refuses any other, so a user cannot
  * talk Claude into using a tool their role does not allow.
  *
- * Not here yet (later step): approval for writes.
+ * Write tools are never done here. execute() only runs their prepare() and
+ * stores the plan as a pending action (ActionSink); Claude is told it is
+ * waiting for approval. A person approves it later (AssistantService.approve),
+ * and only then does commit() run.
  */
 import type Anthropic from '@anthropic-ai/sdk';
 import { HttpException } from '@nestjs/common';
+import type { ActionSink, ActionView } from './assistant.store';
 import { toApiSchema, validate } from './json-schema';
 import { AssistantTool, Role, ToolContext, ToolInputError } from './tools';
 
@@ -43,6 +47,8 @@ export interface ToolCallRecord {
   durationMs: number;
   /** How many times run() was called: 0 if the input was rejected. */
   attempts: number;
+  /** For a write tool: the action now waiting for approval. */
+  pendingAction?: ActionView;
 }
 
 /** Longer results are cut: every character costs tokens. */
@@ -97,10 +103,14 @@ export class ToolRegistry {
   private readonly tools = new Map<string, AssistantTool>();
 
   /**
+   * @param actions where write tools' plans wait for approval. Without it,
+   *   write tools cannot be used.
    * @param retryDelayMs wait before the first retry; it doubles each time
    *   (300 ms, 600 ms, …). Tests pass 0.
    */
-  constructor(private readonly retryDelayMs = 300) {}
+  constructor(
+    private readonly opts: { actions?: ActionSink; retryDelayMs?: number } = {},
+  ) {}
 
   /** Adds tools. Two tools with one name would be ambiguous, so that throws. */
   register(...tools: AssistantTool[]): this {
@@ -111,6 +121,10 @@ export class ToolRegistry {
       this.tools.set(name, tool);
     }
     return this;
+  }
+
+  get(name: string): AssistantTool | undefined {
+    return this.tools.get(name);
   }
 
   has(name: string): boolean {
@@ -190,9 +204,49 @@ export class ToolRegistry {
       );
 
     const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
-    // Only reads are retried: running a write twice could do it twice.
-    const maxAttempts = 1 + (tool.effect === 'read' ? (tool.retries ?? 0) : 0);
 
+    // A write is only prepared here: checked and planned, nothing changed.
+    // The plan waits for a person to approve it. Never retried.
+    if (tool.effect === 'write') {
+      attempts = 1;
+      const actions = this.opts.actions;
+      if (!actions)
+        return record(
+          `Error: ${call.name} cannot be used here (no approval store). Tell the user it is unavailable.`,
+          true,
+        );
+      try {
+        const { summary, plan } = await withTimeout(
+          tool.prepare(input, ctx),
+          timeoutMs,
+        );
+        const action = actions.create({
+          clientId: ctx.clientId,
+          tool: call.name,
+          input,
+          summary,
+          plan,
+          requestedBy: ctx.role,
+        });
+        return {
+          ...record(
+            JSON.stringify({
+              status: 'awaiting_approval',
+              action_id: action.id,
+              summary,
+              note: 'Nothing has been done yet. The user must approve or reject this in the app. Tell them what is waiting for their approval; do not say it was done.',
+            }),
+            false,
+          ),
+          pendingAction: action,
+        };
+      } catch (e) {
+        return record(this.errorText(e, tool, attempts), true);
+      }
+    }
+
+    // Reads: retried after a temporary failure.
+    const maxAttempts = 1 + (tool.retries ?? 0);
     for (;;) {
       attempts++;
       try {
@@ -200,7 +254,7 @@ export class ToolRegistry {
         return record(toResultText(result), false);
       } catch (e) {
         if (attempts < maxAttempts && isTemporary(e)) {
-          await sleep(this.retryDelayMs * 2 ** (attempts - 1));
+          await sleep((this.opts.retryDelayMs ?? 300) * 2 ** (attempts - 1));
           continue;
         }
         return record(this.errorText(e, tool, attempts), true);
@@ -216,7 +270,7 @@ export class ToolRegistry {
     const tries = attempts > 1 ? ` after ${attempts} tries` : '';
     if (e instanceof ToolTimeoutError)
       return tool.effect === 'write'
-        ? `Error: ${tool.definition.name} ${message}. It may or may not have been done; do not call it again. Tell the user to check before trying again.`
+        ? `Error: ${tool.definition.name} ${message} while preparing. Nothing was done. Tell the user it is slow right now.`
         : `Error: ${tool.definition.name} ${message}${tries}. Try a narrower request (fewer rows, a more specific question), or tell the user it is slow right now.`;
     // A bug or an outage: say so, so Claude does not keep trying.
     return `Error: the tool failed${tries} (${message}). Do not retry the same call; tell the user it is unavailable.`;

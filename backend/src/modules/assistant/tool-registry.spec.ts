@@ -4,6 +4,7 @@ import {
 } from '@nestjs/common';
 import { DatabaseSync } from 'node:sqlite';
 import { seedAssessmentDatabase } from '../assessment-data/seed';
+import type { ActionSink } from './assistant.store';
 import { validate } from './json-schema';
 import {
   isTemporary,
@@ -12,14 +13,20 @@ import {
   toResultText,
   toToolResult,
 } from './tool-registry';
-import { AssistantTool, buildAssistantTools, ToolInputError } from './tools';
+import {
+  AssistantTool,
+  buildAssistantTools,
+  ReadTool,
+  ToolInputError,
+  WriteTool,
+} from './tools';
 
 /** A minimal tool for testing the registry on its own. */
 const fakeTool = (
   name: string,
-  run: AssistantTool['run'],
-  extra: Partial<AssistantTool> = {},
-): AssistantTool => ({
+  run: ReadTool['run'],
+  extra: Partial<ReadTool> = {},
+): ReadTool => ({
   effect: 'read',
   roles: ['viewer', 'admin'],
   ...extra,
@@ -117,6 +124,7 @@ describe('ToolRegistry', () => {
         askData: jest.fn(),
         searchReports: jest.fn(),
         queueReminders: jest.fn(),
+        today: () => '2026-12-14',
       }),
     );
     expect(reg.names()).toEqual([
@@ -138,7 +146,7 @@ describe('ToolRegistry', () => {
 });
 
 describe('ToolRegistry input validation', () => {
-  const strictTool = (run: AssistantTool['run']): AssistantTool => ({
+  const strictTool = (run: ReadTool['run']): ReadTool => ({
     effect: 'read',
     roles: ['viewer', 'admin'],
     definition: {
@@ -219,6 +227,7 @@ describe('ToolRegistry input validation', () => {
       askData: jest.fn(),
       searchReports: jest.fn(),
       queueReminders: jest.fn(),
+      today: () => '2026-12-14',
     });
     for (const t of tools) {
       expect(t.definition.input_schema.additionalProperties).toBe(false);
@@ -277,7 +286,7 @@ describe('ToolRegistry roles', () => {
 describe('ToolRegistry time limits and retries', () => {
   // retryDelayMs 0: no real waiting in tests.
   const registry = (...tools: AssistantTool[]) =>
-    new ToolRegistry(0).register(...tools);
+    new ToolRegistry({ retryDelayMs: 0 }).register(...tools);
   const never = () => new Promise<never>(() => {});
 
   it('stops waiting for a slow tool and tells Claude to narrow the request', async () => {
@@ -287,16 +296,6 @@ describe('ToolRegistry time limits and retries', () => {
     expect(r.attempts).toBe(1); // a timeout is not retried
     expect(r.output).toBe(
       'Error: slow took longer than 0.02 s and was stopped. Try a narrower request (fewer rows, a more specific question), or tell the user it is slow right now.',
-    );
-  });
-
-  it('warns that a write that timed out may have happened', async () => {
-    const reg = registry(
-      fakeTool('remind', never, { effect: 'write', timeoutMs: 20 }),
-    );
-    const r = await reg.execute(call('remind'), ctx);
-    expect(r.output).toMatch(
-      /may or may not have been done; do not call it again/,
     );
   });
 
@@ -330,16 +329,6 @@ describe('ToolRegistry time limits and retries', () => {
     );
   });
 
-  it('never retries a write tool', async () => {
-    const run = jest.fn().mockRejectedValue(new BadGatewayException('down'));
-    const reg = registry(
-      fakeTool('write', run, { effect: 'write', retries: 3 }),
-    );
-    const r = await reg.execute(call('write'), ctx);
-    expect(run).toHaveBeenCalledTimes(1);
-    expect(r.attempts).toBe(1);
-  });
-
   it('does not retry errors a retry cannot fix', async () => {
     for (const error of [
       new ToolInputError('No department "X".'),
@@ -359,6 +348,105 @@ describe('ToolRegistry time limits and retries', () => {
     const r = await reg.execute(call('a', 'not an object'), ctx);
     expect(r.attempts).toBe(0);
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('ToolRegistry write tools', () => {
+  const fakeWrite = (extra: Partial<WriteTool> = {}): WriteTool => ({
+    effect: 'write',
+    roles: ['admin'],
+    definition: {
+      name: 'remind',
+      description: 'Test write tool',
+      input_schema: { type: 'object', properties: {} },
+    },
+    prepare: jest.fn().mockResolvedValue({
+      summary: 'Send 2 reminders',
+      plan: { ids: ['P-1001', 'P-1002'] },
+    }),
+    commit: jest.fn(),
+    ...extra,
+  });
+  const sink = () => ({
+    create: jest.fn((): ReturnType<ActionSink['create']> => ({
+      id: 'ACT-1',
+      tool: 'remind',
+      summary: 'Send 2 reminders',
+      status: 'pending',
+      createdAt: '2026-12-18T00:00:00Z',
+    })),
+  });
+
+  it('only prepares: stores the plan as a pending action and never commits', async () => {
+    const tool = fakeWrite();
+    const actions = sink();
+    const reg = new ToolRegistry({ actions }).register(tool);
+
+    const r = await reg.execute(call('remind', {}), ctx);
+
+    expect(tool.prepare).toHaveBeenCalledWith({}, ctx);
+    expect(tool.commit).not.toHaveBeenCalled();
+    expect(actions.create).toHaveBeenCalledWith({
+      clientId: 'C-01',
+      tool: 'remind',
+      input: {},
+      summary: 'Send 2 reminders',
+      plan: { ids: ['P-1001', 'P-1002'] },
+      requestedBy: 'admin',
+    });
+    expect(r).toMatchObject({ isError: false, attempts: 1 });
+    expect(r.pendingAction).toMatchObject({ id: 'ACT-1', status: 'pending' });
+    expect(JSON.parse(r.output)).toMatchObject({
+      status: 'awaiting_approval',
+      action_id: 'ACT-1',
+      summary: 'Send 2 reminders',
+    });
+  });
+
+  it('stores nothing when prepare finds a problem', async () => {
+    const actions = sink();
+    const reg = new ToolRegistry({ actions }).register(
+      fakeWrite({
+        prepare: jest
+          .fn()
+          .mockRejectedValue(new ToolInputError('Nothing open.')),
+      }),
+    );
+    const r = await reg.execute(call('remind'), ctx);
+    expect(r).toMatchObject({ isError: true, output: 'Error: Nothing open.' });
+    expect(actions.create).not.toHaveBeenCalled();
+  });
+
+  it('never retries a write, even after a temporary failure', async () => {
+    const prepare = jest
+      .fn()
+      .mockRejectedValue(new BadGatewayException('down'));
+    const reg = new ToolRegistry({ actions: sink(), retryDelayMs: 0 }).register(
+      fakeWrite({ prepare }),
+    );
+    const r = await reg.execute(call('remind'), ctx);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(r.attempts).toBe(1);
+  });
+
+  it('says nothing was done when preparing is too slow', async () => {
+    const reg = new ToolRegistry({ actions: sink() }).register(
+      fakeWrite({ prepare: () => new Promise(() => {}), timeoutMs: 20 }),
+    );
+    const r = await reg.execute(call('remind'), ctx);
+    expect(r.output).toBe(
+      'Error: remind took longer than 0.02 s and was stopped while preparing. Nothing was done. Tell the user it is slow right now.',
+    );
+  });
+
+  it('cannot be used without an approval store', async () => {
+    const tool = fakeWrite();
+    const r = await new ToolRegistry()
+      .register(tool)
+      .execute(call('remind'), ctx);
+    expect(r.isError).toBe(true);
+    expect(r.output).toMatch(/cannot be used here \(no approval store\)/);
+    expect(tool.prepare).not.toHaveBeenCalled();
   });
 });
 

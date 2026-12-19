@@ -1,15 +1,21 @@
-import { buildHistory } from '@/services/assistant';
+import { ActionView, buildHistory } from '@/services/assistant';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, vi } from 'vitest';
 import Assistant from './Assistant';
 
-const chatWithAssistant = vi.hoisted(() => vi.fn());
+const { chatWithAssistant, approveAction, rejectAction } = vi.hoisted(() => ({
+  chatWithAssistant: vi.fn(),
+  approveAction: vi.fn(),
+  rejectAction: vi.fn(),
+}));
 
 vi.mock('@/services/assistant', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/assistant')>()),
   chatWithAssistant,
+  approveAction,
+  rejectAction,
 }));
 vi.mock('@/services/sql', () => ({
   getSqlClients: () =>
@@ -26,15 +32,20 @@ const renderPage = () =>
     </QueryClientProvider>,
   );
 
-const reply = (text: string, toolCalls = []) => ({
+const reply = (text: string, toolCalls = [], pendingActions: ActionView[] = []) => ({
   reply: text,
   toolCalls,
+  pendingActions,
   turns: toolCalls.length ? 2 : 1,
   stopReason: 'end_turn',
 });
 
 describe('Assistant page', () => {
-  beforeEach(() => chatWithAssistant.mockReset());
+  beforeEach(() => {
+    chatWithAssistant.mockReset();
+    approveAction.mockReset();
+    rejectAction.mockReset();
+  });
 
   it('sends the question as the chosen organisation and shows the answer and tool steps', async () => {
     chatWithAssistant.mockResolvedValue({
@@ -163,7 +174,97 @@ describe('Assistant page', () => {
   });
 });
 
+describe('approval cards', () => {
+  const pending: ActionView = {
+    id: 'ACT-1',
+    tool: 'send_reminder',
+    summary: 'Send 2 reminders: Avery (A-WPI, due 2026-12-20); Rowan (A-WPI, due 2027-01-08).',
+    status: 'pending',
+    createdAt: '2026-12-18T00:00:00Z',
+  };
+  const askAsAdmin = async () => {
+    chatWithAssistant.mockResolvedValue(
+      reply('Two reminders are waiting for your approval.', [], [pending]),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole('option', { name: 'Lumen Freight' });
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
+    await user.type(screen.getByLabelText('Message'), 'Remind them{Enter}');
+    return { user, card: await screen.findByLabelText('Action ACT-1') };
+  };
+
+  beforeEach(() => {
+    chatWithAssistant.mockReset();
+    approveAction.mockReset();
+    rejectAction.mockReset();
+  });
+
+  it('shows what will happen and approves it on click', async () => {
+    const { user, card } = await askAsAdmin();
+    expect(within(card).getByText('Waiting for your approval')).toBeInTheDocument();
+    expect(within(card).getByText(pending.summary)).toBeInTheDocument();
+
+    approveAction.mockResolvedValue({
+      ...pending,
+      status: 'done',
+      result: { queued: 1, already_queued_today: 1, no_longer_open: [] },
+    });
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+
+    expect(approveAction).toHaveBeenCalledWith('ACT-1', 'C-01', 'admin');
+    expect(await within(card).findByText('Done')).toBeInTheDocument();
+    expect(
+      within(card).getByText('Queued 1 reminder. 1 already queued today, so not repeated.'),
+    ).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+  });
+
+  it('rejects on click', async () => {
+    const { user, card } = await askAsAdmin();
+    rejectAction.mockResolvedValue({ ...pending, status: 'rejected' });
+    await user.click(within(card).getByRole('button', { name: 'Reject' }));
+    expect(rejectAction).toHaveBeenCalledWith('ACT-1', 'C-01', 'admin');
+    expect(await within(card).findByText('Rejected: nothing was done')).toBeInTheDocument();
+  });
+
+  it('shows the server error and keeps the buttons', async () => {
+    const { user, card } = await askAsAdmin();
+    approveAction.mockRejectedValue(new Error('Action ACT-1 is already rejected.'));
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+    expect(await within(card).findByText('Action ACT-1 is already rejected.')).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
+});
+
 describe('buildHistory', () => {
+  it('tells Claude what became of each action', () => {
+    const action = (status: ActionView['status'], extra = {}): ActionView => ({
+      id: `ACT-${status}`,
+      tool: 'send_reminder',
+      summary: 's',
+      status,
+      createdAt: '',
+      ...extra,
+    });
+    const h = buildHistory(
+      [
+        {
+          question: 'remind',
+          reply: reply(
+            'Waiting for approval.',
+            [],
+            [action('done', { result: { queued: 2 } }), action('rejected')],
+          ),
+        },
+      ],
+      'did it work?',
+    );
+    expect(h[1].content).toBe(
+      'Waiting for approval.\n\n(The user approved action ACT-done. Result: {"queued":2})\n\n(The user rejected action ACT-rejected; nothing was done.)',
+    );
+  });
+
   const answered = (n: number) =>
     Array.from({ length: n }, (_, i) => ({
       id: i,

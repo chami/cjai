@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -52,9 +52,29 @@ export class ToolCallView {
   turn!: number;
 }
 
+/** A write a tool prepared, and what became of it. */
+export class ActionViewDto {
+  @ApiProperty({ example: 'ACT-1a2b3c4d' }) id!: string;
+  @ApiProperty({ example: 'send_reminder' }) tool!: string;
+  @ApiProperty({ description: 'What approving will do' }) summary!: string;
+  @ApiProperty({ enum: ['pending', 'running', 'done', 'failed', 'rejected'] })
+  status!: 'pending' | 'running' | 'done' | 'failed' | 'rejected';
+  @ApiProperty() createdAt!: string;
+  @ApiPropertyOptional() decidedAt?: string;
+  @ApiPropertyOptional({ enum: ['viewer', 'admin'] }) decidedBy?:
+    'viewer' | 'admin';
+  @ApiPropertyOptional({ type: Object }) result?: unknown;
+  @ApiPropertyOptional() error?: string;
+}
+
 export class AssistantReply {
   @ApiProperty() reply!: string;
   @ApiProperty({ type: [ToolCallView] }) toolCalls!: ToolCallView[];
+  @ApiProperty({
+    type: [ActionViewDto],
+    description: 'Actions waiting for the user to approve or reject',
+  })
+  pendingActions!: ActionViewDto[];
   @ApiProperty({ description: 'Claude calls made for this message' })
   turns!: number;
   @ApiProperty({ example: 'end_turn' }) stopReason!: string;

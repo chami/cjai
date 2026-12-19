@@ -7,6 +7,7 @@ import { LlmLogStore } from '../llm-log/llm-log.store';
 import { AssessmentDbSource } from '../sql/assessment-db.source';
 import { SqlService } from '../sql/sql.service';
 import { AssistantService, MAX_TURNS } from './assistant.service';
+import { AssistantStore } from './assistant.store';
 
 type Block = Anthropic.ContentBlock;
 const text = (t: string) =>
@@ -25,6 +26,7 @@ describe('AssistantService chat loop', () => {
   let sent: Anthropic.MessageCreateParamsNonStreaming[];
   let logs: { record: jest.Mock };
   let service: AssistantService;
+  let store: AssistantStore;
 
   /** Claude's replies, one per call, in order. */
   const claudeReplies = (...replies: Anthropic.Message[]) => {
@@ -50,16 +52,23 @@ describe('AssistantService chat loop', () => {
       },
     } as unknown as Anthropic;
     logs = { record: jest.fn() };
+    store = new AssistantStore({
+      get: () => ':memory:',
+    } as unknown as ConfigService);
     service = new AssistantService(
       client,
       { get: () => db } as unknown as AssessmentDbSource,
+      store,
       { ask: jest.fn() } as unknown as SqlService,
       { search: jest.fn().mockResolvedValue([]) } as unknown as AskService,
       { get: () => undefined } as unknown as ConfigService,
       logs as unknown as LlmLogStore,
     );
   });
-  afterEach(() => db.close());
+  afterEach(() => {
+    db.close();
+    store.onModuleDestroy();
+  });
 
   it('returns a text answer straight away when no tool is needed', async () => {
     claudeReplies(message([text('Hello!')], 'end_turn'));
@@ -69,6 +78,7 @@ describe('AssistantService chat loop', () => {
     expect(reply).toEqual({
       reply: 'Hello!',
       toolCalls: [],
+      pendingActions: [],
       turns: 1,
       stopReason: 'end_turn',
     });
@@ -245,28 +255,129 @@ describe('AssistantService chat loop', () => {
     );
   });
 
-  it('reports send_reminder as unavailable for now', async () => {
-    const open = (
-      db
-        .prepare(
-          "SELECT participant_id FROM assignments WHERE client_id = 'C-01' AND status = 'not_started' LIMIT 1",
-        )
-        .get() as { participant_id: string }
-    ).participant_id;
-    claudeReplies(
-      message(
-        [toolUse('toolu_1', 'send_reminder', { participant_ids: [open] })],
-        'tool_use',
-      ),
-      message([text('Reminders are not available yet.')], 'end_turn'),
-    );
+  describe('approval', () => {
+    const admin = { clientId: 'C-01', role: 'admin' as const };
+    /** Claude asks to remind someone with an open assignment; returns the action. */
+    const prepareReminder = async () => {
+      const open = (
+        db
+          .prepare(
+            "SELECT participant_id FROM assignments WHERE client_id = 'C-01' AND status = 'not_started' LIMIT 1",
+          )
+          .get() as { participant_id: string }
+      ).participant_id;
+      claudeReplies(
+        message(
+          [toolUse('toolu_1', 'send_reminder', { participant_ids: [open] })],
+          'tool_use',
+        ),
+        message(
+          [text('One reminder is waiting for your approval.')],
+          'end_turn',
+        ),
+      );
+      const reply = await ask('Remind them');
+      return { reply, action: reply.pendingActions[0], open };
+    };
 
-    const reply = await ask('Remind them');
+    it('only prepares during the chat: a pending action, nothing queued', async () => {
+      const { reply, action } = await prepareReminder();
 
-    expect(reply.toolCalls[0].isError).toBe(true);
-    expect(reply.toolCalls[0].output).toMatch(
-      /reminders are not set up yet.*Do not retry/,
-    );
+      expect(reply.toolCalls[0]).toMatchObject({
+        name: 'send_reminder',
+        isError: false,
+      });
+      expect(JSON.parse(reply.toolCalls[0].output)).toMatchObject({
+        status: 'awaiting_approval',
+        action_id: action.id,
+      });
+      expect(action).toMatchObject({
+        tool: 'send_reminder',
+        status: 'pending',
+      });
+      expect(action.summary).toMatch(/^Send \d+ reminders?: /);
+      expect(store.reminders('C-01')).toEqual([]);
+    });
+
+    it('approving runs it once and queues the reminders', async () => {
+      const { action, open } = await prepareReminder();
+
+      const done = await service.approve(action.id, admin);
+
+      expect(done).toMatchObject({ status: 'done', decidedBy: 'admin' });
+      const queued = store.reminders('C-01');
+      expect(queued.length).toBeGreaterThan(0);
+      expect(
+        queued.every(
+          (r) => r.participantId === open && r.actionId === action.id,
+        ),
+      ).toBe(true);
+      expect(done.result).toMatchObject({
+        queued: queued.length,
+        already_queued_today: 0,
+      });
+      expect(logs.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'send_reminder (approved)',
+          status: 'ok',
+        }),
+      );
+    });
+
+    it('approving twice returns the first result and queues nothing more', async () => {
+      const { action } = await prepareReminder();
+      const first = await service.approve(action.id, admin);
+      const count = store.reminders('C-01').length;
+
+      const again = await service.approve(action.id, admin);
+
+      expect(again).toEqual(first);
+      expect(store.reminders('C-01')).toHaveLength(count);
+    });
+
+    it('a second action for the same people the same day queues nothing new', async () => {
+      const a = await prepareReminder();
+      await service.approve(a.action.id, admin);
+      const b = await prepareReminder();
+
+      const done = await service.approve(b.action.id, admin);
+
+      expect(done.result).toMatchObject({ queued: 0 });
+      expect(
+        (done.result as { already_queued_today: number }).already_queued_today,
+      ).toBeGreaterThan(0);
+    });
+
+    it('rejecting does nothing, and a rejected action cannot be approved', async () => {
+      const { action } = await prepareReminder();
+
+      expect(service.reject(action.id, admin)).toMatchObject({
+        status: 'rejected',
+      });
+      expect(service.reject(action.id, admin).status).toBe('rejected'); // safe to repeat
+      await expect(service.approve(action.id, admin)).rejects.toThrow(
+        'is already rejected',
+      );
+      expect(store.reminders('C-01')).toEqual([]);
+    });
+
+    it('a viewer cannot approve or reject', async () => {
+      const { action } = await prepareReminder();
+      const viewer = { clientId: 'C-01', role: 'viewer' as const };
+
+      await expect(service.approve(action.id, viewer)).rejects.toThrow(
+        'The viewer role cannot approve or reject send_reminder.',
+      );
+      expect(() => service.reject(action.id, viewer)).toThrow('viewer role');
+      expect(store.reminders('C-01')).toEqual([]);
+    });
+
+    it("another organisation's action looks like a missing one", async () => {
+      const { action } = await prepareReminder();
+      await expect(
+        service.approve(action.id, { clientId: 'C-02', role: 'admin' }),
+      ).rejects.toThrow(`No action ${action.id}`);
+    });
   });
 
   it('logs every tool call', async () => {

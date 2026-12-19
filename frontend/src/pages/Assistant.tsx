@@ -1,9 +1,12 @@
 import Markdown from '@/components/Markdown';
 import {
+  ActionView,
+  approveAction,
   AssistantReply,
   buildHistory,
   chatWithAssistant,
   MAX_MESSAGE_CHARS,
+  rejectAction,
   Role,
   ToolCallView,
 } from '@/services/assistant';
@@ -65,6 +68,95 @@ function ToolCall({ call }: { call: ToolCallView }) {
         </pre>
       </details>
     </li>
+  );
+}
+
+/** What an approved action did, in words. */
+function resultText(a: ActionView): string {
+  const r = a.result as
+    { queued?: number; already_queued_today?: number; no_longer_open?: string[] } | undefined;
+  if (a.tool !== 'send_reminder' || typeof r?.queued !== 'number') return JSON.stringify(a.result);
+  const parts = [`Queued ${r.queued} reminder${r.queued === 1 ? '' : 's'}.`];
+  if (r.already_queued_today)
+    parts.push(`${r.already_queued_today} already queued today, so not repeated.`);
+  if (r.no_longer_open?.length)
+    parts.push(`Skipped, finished since: ${r.no_longer_open.join(', ')}.`);
+  return parts.join(' ');
+}
+
+const STATUS: Record<ActionView['status'], { label: string; style: string }> = {
+  pending: { label: 'Waiting for your approval', style: 'border-amber-300 bg-amber-50' },
+  running: { label: 'Running…', style: 'border-blue-200 bg-blue-50' },
+  done: { label: 'Done', style: 'border-green-300 bg-green-50' },
+  failed: { label: 'Failed', style: 'border-red-300 bg-red-50' },
+  rejected: { label: 'Rejected: nothing was done', style: 'border-gray-200 bg-gray-50' },
+};
+
+/**
+ * A write Claude prepared. Nothing happens until a person clicks Approve;
+ * the server makes sure it runs at most once.
+ */
+function ActionCard({
+  action,
+  canDecide,
+  onDecide,
+}: {
+  action: ActionView;
+  canDecide: boolean;
+  onDecide: (decision: 'approve' | 'reject') => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const { label, style } = STATUS[action.status];
+
+  const decide = async (decision: 'approve' | 'reject') => {
+    setBusy(true);
+    setError('');
+    try {
+      await onDecide(decision);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={`mt-3 rounded-lg border p-3 ${style}`} aria-label={`Action ${action.id}`}>
+      <div className='flex items-center justify-between gap-2'>
+        <span className='text-xs font-semibold text-gray-700'>{label}</span>
+        <code className='text-xs text-gray-400'>{action.id}</code>
+      </div>
+      <p className='mt-1 text-sm text-gray-800'>{action.summary}</p>
+      {action.status === 'done' && (
+        <p className='mt-1 text-sm text-green-800'>{resultText(action)}</p>
+      )}
+      {action.status === 'failed' && <p className='mt-1 text-sm text-red-700'>{action.error}</p>}
+      {action.status === 'pending' &&
+        (canDecide ? (
+          <div className='mt-2 flex gap-2'>
+            <button
+              type='button'
+              onClick={() => void decide('approve')}
+              disabled={busy}
+              className='rounded-md bg-green-600 px-3 py-1 text-sm font-medium text-white disabled:opacity-50'
+            >
+              {busy ? 'Working…' : 'Approve'}
+            </button>
+            <button
+              type='button'
+              onClick={() => void decide('reject')}
+              disabled={busy}
+              className='rounded-md border bg-white px-3 py-1 text-sm text-gray-700 disabled:opacity-50'
+            >
+              Reject
+            </button>
+          </div>
+        ) : (
+          <p className='mt-2 text-xs text-gray-500'>Only an admin can approve this.</p>
+        ))}
+      {error && <p className='mt-2 text-sm text-red-600'>{error}</p>}
+    </div>
   );
 }
 
@@ -140,6 +232,27 @@ export default function Assistant() {
     } finally {
       setPending(false);
     }
+  };
+
+  /** Approve or reject, then show the action's new state in its card. */
+  const decide = async (entryId: number, actionId: string, decision: 'approve' | 'reject') => {
+    const call = decision === 'approve' ? approveAction : rejectAction;
+    const updated = await call(actionId, clientId, role);
+    setEntries((prev) =>
+      prev.map((e) =>
+        e.id === entryId && e.reply
+          ? {
+              ...e,
+              reply: {
+                ...e.reply,
+                pendingActions: e.reply.pendingActions.map((a) =>
+                  a.id === actionId ? updated : a,
+                ),
+              },
+            }
+          : e,
+      ),
+    );
   };
 
   const onSubmit = (e: FormEvent) => {
@@ -257,6 +370,14 @@ export default function Assistant() {
               ) : e.reply ? (
                 <>
                   <Markdown text={e.reply.reply} />
+                  {(e.reply.pendingActions ?? []).map((a) => (
+                    <ActionCard
+                      key={a.id}
+                      action={a}
+                      canDecide={role === 'admin'}
+                      onDecide={(d) => decide(e.id, a.id, d)}
+                    />
+                  ))}
                   <ToolSteps reply={e.reply} />
                 </>
               ) : (

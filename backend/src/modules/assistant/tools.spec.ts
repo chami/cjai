@@ -5,8 +5,10 @@ import {
   buildAssistantTools,
   CURRENT_CAMPAIGN_START,
   QueuedReminder,
+  ReadTool,
   ToolDeps,
   ToolInputError,
+  WriteTool,
 } from './tools';
 
 describe('assistant tools', () => {
@@ -20,11 +22,13 @@ describe('assistant tools', () => {
   const C02 = { clientId: 'C-02', role: 'admin' as const };
   const one = <T>(sql: string, ...p: string[]) =>
     db.prepare(sql).get(...p) as T;
-  const tool = (name: string) => {
+  const find = (name: string) => {
     const t = buildAssistantTools(deps).find((x) => x.definition.name === name);
     if (!t) throw new Error(`no tool ${name}`);
     return t;
   };
+  const tool = (name: string) => find(name) as ReadTool;
+  const write = (name: string) => find(name) as WriteTool;
 
   beforeEach(() => {
     db = new DatabaseSync(':memory:');
@@ -34,8 +38,9 @@ describe('assistant tools', () => {
       askData: jest.fn(),
       searchReports: jest.fn().mockResolvedValue([]),
       queueReminders: jest.fn((rows: QueuedReminder[]) =>
-        Promise.resolve(rows.length),
+        Promise.resolve({ queued: rows.length, alreadyQueued: 0 }),
       ),
+      today: () => '2026-12-14',
     };
   });
   afterEach(() => db.close());
@@ -225,39 +230,41 @@ describe('assistant tools', () => {
   });
 
   describe('send_reminder', () => {
-    it('queues reminders only for open assignments', async () => {
-      const open = one<{ participant_id: string }>(
-        "SELECT participant_id FROM assignments WHERE client_id = 'C-01' AND status IN ('not_started','in_progress') LIMIT 1",
+    const remind = () => write('send_reminder');
+    const openFor = (clientId: string) =>
+      one<{ participant_id: string }>(
+        `SELECT participant_id FROM assignments
+         WHERE client_id = '${clientId}' AND status IN ('not_started','in_progress') LIMIT 1`,
       ).participant_id;
-      const res = (await tool('send_reminder').run(
-        { participant_ids: [open] },
-        C01,
-      )) as { queued: number };
 
-      const rows = deps.queueReminders.mock.calls[0][0] as QueuedReminder[];
-      expect(res.queued).toBe(rows.length);
-      for (const r of rows) {
-        expect(r.clientId).toBe('C-01');
-        expect(r.participantId).toBe(open);
+    it('prepares a plan for open assignments only, and changes nothing', async () => {
+      const pid = openFor('C-01');
+      const { summary, plan } = await remind().prepare(
+        { participant_ids: [pid] },
+        C01,
+      );
+
+      expect(summary).toMatch(/^Send \d+ reminders?: /);
+      expect(plan.items.length).toBeGreaterThan(0);
+      for (const i of plan.items) {
+        expect(i.participantId).toBe(pid);
         const status = one<{ status: string }>(
           'SELECT status FROM assignments WHERE id = ?',
-          r.assignmentId,
+          i.assignmentId,
         ).status;
         expect(['not_started', 'in_progress']).toContain(status);
       }
+      expect(deps.queueReminders).not.toHaveBeenCalled();
     });
 
-    it("queues nothing if any ID is another organisation's", async () => {
-      const mine = one<{ id: string }>(
-        "SELECT id FROM participants WHERE client_id = 'C-01' LIMIT 1",
-      ).id;
+    it("prepares nothing if any ID is another organisation's", async () => {
+      const mine = openFor('C-01');
       const theirs = one<{ id: string }>(
         "SELECT id FROM participants WHERE client_id = 'C-02' LIMIT 1",
       ).id;
       await expect(
-        tool('send_reminder').run({ participant_ids: [mine, theirs] }, C01),
+        remind().prepare({ participant_ids: [mine, theirs] }, C01),
       ).rejects.toThrow(`Not participants in this organisation: ${theirs}`);
-      expect(deps.queueReminders).not.toHaveBeenCalled();
     });
 
     it('refuses when nothing is open', async () => {
@@ -268,12 +275,57 @@ describe('assistant tools', () => {
       );
       if (!finished) return; // the seed always has one, but don't fail if not
       await expect(
-        tool('send_reminder').run(
-          { participant_ids: [finished.participant_id] },
-          C01,
-        ),
-      ).rejects.toThrow(/Nothing was queued/);
-      expect(deps.queueReminders).not.toHaveBeenCalled();
+        remind().prepare({ participant_ids: [finished.participant_id] }, C01),
+      ).rejects.toThrow(/Nothing was prepared/);
+    });
+
+    it('commit queues the planned reminders with the action id and today', async () => {
+      const pid = openFor('C-01');
+      const { plan } = await remind().prepare({ participant_ids: [pid] }, C01);
+
+      const result = await remind().commit(plan, C01, 'ACT-1');
+
+      const rows = deps.queueReminders.mock.calls[0][0] as QueuedReminder[];
+      expect(rows).toHaveLength(plan.items.length);
+      expect(rows[0]).toMatchObject({
+        clientId: 'C-01',
+        actionId: 'ACT-1',
+        participantId: pid,
+        queuedOn: '2026-12-14',
+      });
+      expect(rows[0].message).toMatch(/^Hi \w+, a reminder to complete your /);
+      expect(result).toEqual({
+        queued: rows.length,
+        already_queued_today: 0,
+        no_longer_open: [],
+      });
+    });
+
+    it('uses the message the user gave', async () => {
+      const pid = openFor('C-01');
+      const { plan } = await remind().prepare(
+        { participant_ids: [pid], message: '  Please finish by Friday.  ' },
+        C01,
+      );
+      await remind().commit(plan, C01, 'ACT-1');
+      const rows = deps.queueReminders.mock.calls[0][0] as QueuedReminder[];
+      expect(rows.every((r) => r.message === 'Please finish by Friday.')).toBe(
+        true,
+      );
+    });
+
+    it('commit skips anyone who finished after the plan was made', async () => {
+      const pid = openFor('C-01');
+      const { plan } = await remind().prepare({ participant_ids: [pid] }, C01);
+      // They complete everything before the admin approves.
+      db.prepare(
+        "UPDATE assignments SET status = 'completed' WHERE participant_id = ?",
+      ).run(pid);
+
+      const result = await remind().commit(plan, C01, 'ACT-1');
+
+      expect(deps.queueReminders.mock.calls[0][0]).toEqual([]);
+      expect(result).toMatchObject({ queued: 0, no_longer_open: [pid] });
     });
   });
 });

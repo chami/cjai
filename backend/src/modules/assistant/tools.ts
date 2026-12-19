@@ -46,14 +46,8 @@ export interface ToolDefinition {
   input_schema: JsonSchema & { type: 'object' };
 }
 
-export interface AssistantTool<I = any> {
+interface ToolBase {
   definition: ToolDefinition;
-  /**
-   * read: only looks things up, so it is safe to run again.
-   * write: changes something, so it is never retried automatically (a retry
-   * could do it twice).
-   */
-  effect: 'read' | 'write';
   /**
    * Roles allowed to use the tool. Others are not shown it, and a call to
    * it is refused (ToolRegistry). Decided here in code, never by Claude.
@@ -61,10 +55,30 @@ export interface AssistantTool<I = any> {
   roles: readonly Role[];
   /** Stop waiting after this long. Default DEFAULT_TOOL_TIMEOUT_MS. */
   timeoutMs?: number;
-  /** Extra tries after a temporary failure. Read tools only. Default 0. */
+}
+
+/** Only looks things up: runs straight away, and is safe to run again. */
+export interface ReadTool<I = any> extends ToolBase {
+  effect: 'read';
+  /** Extra tries after a temporary failure. Default 0. */
   retries?: number;
   run(input: I, ctx: ToolContext): Promise<unknown>;
 }
+
+/**
+ * Changes something, so a person approves it first:
+ *   prepare() checks the request and works out exactly what would happen
+ *             (the plan), changing nothing. It is saved as a pending action.
+ *   commit()  does it, once, after the action is approved.
+ * Never retried automatically: a retry could do it twice.
+ */
+export interface WriteTool<I = any, P = any> extends ToolBase {
+  effect: 'write';
+  prepare(input: I, ctx: ToolContext): Promise<{ summary: string; plan: P }>;
+  commit(plan: P, ctx: ToolContext, actionId: string): Promise<unknown>;
+}
+
+export type AssistantTool = ReadTool | WriteTool;
 
 export interface ReportPassage {
   document: string;
@@ -77,12 +91,16 @@ export interface ReportPassage {
 
 export interface QueuedReminder {
   clientId: string;
+  /** The approved action that queued it. */
+  actionId: string;
   assignmentId: string;
   participantId: string;
   participantName: string;
   email: string;
   assessmentId: string;
   message: string;
+  /** The day it was queued (YYYY-MM-DD). */
+  queuedOn: string;
 }
 
 /** What the tools need from the rest of the app (easy to fake in tests). */
@@ -97,8 +115,15 @@ export interface ToolDeps {
     topK: number,
     participantIds: string[],
   ) => Promise<ReportPassage[]>;
-  /** Stores reminders. No email is sent. */
-  queueReminders: (rows: QueuedReminder[]) => Promise<number>;
+  /**
+   * Stores reminders; no email is sent. A reminder already queued today for
+   * the same assignment is skipped, so repeating it is harmless.
+   */
+  queueReminders: (
+    rows: QueuedReminder[],
+  ) => Promise<{ queued: number; alreadyQueued: number }>;
+  /** Today's date (YYYY-MM-DD); a function so tests can fix it. */
+  today: () => string;
 }
 
 /** The seeded "current campaign" started on this date (see seed.ts). */
@@ -123,7 +148,7 @@ interface ListInput {
   limit?: number;
 }
 
-export function listParticipantsTool(deps: ToolDeps): AssistantTool<ListInput> {
+export function listParticipantsTool(deps: ToolDeps): ReadTool<ListInput> {
   return {
     // Fast local queries.
     effect: 'read',
@@ -263,7 +288,7 @@ export function listParticipantsTool(deps: ToolDeps): AssistantTool<ListInput> {
 
 export function participantScoresTool(
   deps: ToolDeps,
-): AssistantTool<{ participant_id: string }> {
+): ReadTool<{ participant_id: string }> {
   return {
     // Fast local queries.
     effect: 'read',
@@ -337,9 +362,7 @@ export function participantScoresTool(
 
 // -------------------------------------------------------------- query_data
 
-export function queryDataTool(
-  deps: ToolDeps,
-): AssistantTool<{ question: string }> {
+export function queryDataTool(deps: ToolDeps): ReadTool<{ question: string }> {
   return {
     // Up to 3 Claude calls plus a query stopped at 5 s.
     effect: 'read',
@@ -388,7 +411,7 @@ export function queryDataTool(
 
 export function searchReportsTool(
   deps: ToolDeps,
-): AssistantTool<{ query: string; top_k?: number }> {
+): ReadTool<{ query: string; top_k?: number }> {
   return {
     // Embeds the query (an outside service) and may rerank.
     effect: 'read',
@@ -454,18 +477,40 @@ interface ReminderArgs {
   message?: string;
 }
 
-export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
+/** Exactly what approving will do: saved with the pending action. */
+export interface ReminderPlan {
+  /** The user's own text, or null for the standard reminder. */
+  message: string | null;
+  items: {
+    assignmentId: string;
+    participantId: string;
+    participantName: string;
+    email: string;
+    assessmentId: string;
+    assessment: string;
+    dueOn: string;
+  }[];
+  /** Asked for, but with nothing open to remind them about. */
+  skipped: string[];
+}
+
+export function sendReminderTool(
+  deps: ToolDeps,
+): WriteTool<ReminderArgs, ReminderPlan> {
+  const standardMessage = (i: ReminderPlan['items'][number]) =>
+    `Hi ${i.participantName.split(' ')[0]}, a reminder to complete your ${i.assessment} by ${i.dueOn}.`;
+
   return {
-    // A write: never retried automatically.
+    // A write: prepared now, done only after a person approves it.
     effect: 'write',
     roles: ['admin'],
     timeoutMs: 10_000,
-    retries: 0,
     definition: {
       name: 'send_reminder',
       description:
-        'Queue reminder messages to participants about assessments they have not finished (status not_started or in_progress; completed and expired ones are skipped). ' +
-        'No email is sent: reminders go to a queue. Only use it when the user asks to remind people. Get participant IDs with list_participants first.',
+        'Prepare reminder messages to participants about assessments they have not finished (status not_started or in_progress; completed and expired ones are skipped). ' +
+        'Nothing is sent straight away: the result is an action waiting for the user to approve or reject in the app, and no email is ever sent (reminders go to a queue). ' +
+        'Only use it when the user asks to remind people. Get participant IDs with list_participants first.',
       input_schema: {
         type: 'object',
         additionalProperties: false,
@@ -496,12 +541,13 @@ export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
       },
     },
 
-    async run(input, ctx) {
+    /** Checks the request and works out who gets what. Changes nothing. */
+    async prepare(input, ctx) {
       const db = deps.db();
       // 1-25 unique IDs in the right format: checked against the schema.
       const ids = input.participant_ids;
 
-      // Every ID must belong to this organisation; otherwise change nothing.
+      // Every ID must belong to this organisation; otherwise plan nothing.
       const found = (
         db
           .prepare(
@@ -513,11 +559,11 @@ export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
       const unknown = ids.filter((id) => !found.includes(id));
       if (unknown.length)
         throw new ToolInputError(
-          `Not participants in this organisation: ${unknown.join(', ')}. Nothing was queued.`,
+          `Not participants in this organisation: ${unknown.join(', ')}. Nothing was prepared.`,
         );
 
       // Only assignments that are still open can be reminded about.
-      const open = db
+      const items = db
         .prepare(
           `SELECT a.id AS assignmentId, p.id AS participantId,
                   p.full_name AS participantName, p.email,
@@ -538,37 +584,70 @@ export function sendReminderTool(deps: ToolDeps): AssistantTool<ReminderArgs> {
           ...ids,
           ...OPEN_STATUSES,
           ...(input.assessment_id ? [input.assessment_id] : []),
-        ) as Record<string, string>[];
-      if (open.length === 0)
+        ) as unknown as ReminderPlan['items'];
+      if (items.length === 0)
         throw new ToolInputError(
-          'None of these participants has an unfinished assessment that is still open (completed and expired ones cannot be reminded). Nothing was queued.',
+          'None of these participants has an unfinished assessment that is still open (completed and expired ones cannot be reminded). Nothing was prepared.',
         );
 
-      const custom = input.message?.trim();
-      const queued = await deps.queueReminders(
-        open.map((r) => ({
+      const skipped = ids.filter(
+        (id) => !items.some((i) => i.participantId === id),
+      );
+      const list = items
+        .map((i) => `${i.participantName} (${i.assessmentId}, due ${i.dueOn})`)
+        .join('; ');
+      return {
+        summary:
+          `Send ${items.length} reminder${items.length === 1 ? '' : 's'}: ${list}.` +
+          (skipped.length
+            ? ` Skipped, nothing open: ${skipped.join(', ')}.`
+            : ''),
+        plan: {
+          message: input.message?.trim() || null,
+          items: items.map((i) => ({ ...i })),
+          skipped,
+        },
+      };
+    },
+
+    /** Runs after approval: queues the reminders that still make sense. */
+    async commit(plan, ctx, actionId) {
+      // Check again: someone may have finished since the plan was made.
+      const ids = plan.items.map((i) => i.assignmentId);
+      const stillOpen = new Set(
+        (
+          deps
+            .db()
+            .prepare(
+              `SELECT id FROM assignments
+               WHERE client_id = ? AND id IN (${placeholders(ids.length)})
+                 AND status IN (${placeholders(OPEN_STATUSES.length)})`,
+            )
+            .all(ctx.clientId, ...ids, ...OPEN_STATUSES) as { id: string }[]
+        ).map((r) => r.id),
+      );
+      const items = plan.items.filter((i) => stillOpen.has(i.assignmentId));
+      const queuedOn = deps.today();
+      const { queued, alreadyQueued } = await deps.queueReminders(
+        items.map((i) => ({
           clientId: ctx.clientId,
-          assignmentId: r.assignmentId,
-          participantId: r.participantId,
-          participantName: r.participantName,
-          email: r.email,
-          assessmentId: r.assessmentId,
-          message:
-            custom ||
-            `Hi ${r.participantName.split(' ')[0]}, a reminder to complete your ${r.assessment} by ${r.dueOn}.`,
+          actionId,
+          assignmentId: i.assignmentId,
+          participantId: i.participantId,
+          participantName: i.participantName,
+          email: i.email,
+          assessmentId: i.assessmentId,
+          message: plan.message ?? standardMessage(i),
+          queuedOn,
         })),
       );
       return {
         queued,
-        reminders: open.map((r) => ({
-          participant_id: r.participantId,
-          name: r.participantName,
-          assessment_id: r.assessmentId,
-          due_on: r.dueOn,
-        })),
-        skipped_nothing_open: ids.filter(
-          (id) => !open.some((r) => r.participantId === id),
-        ),
+        // Idempotency: the same reminder is queued at most once a day.
+        already_queued_today: alreadyQueued,
+        no_longer_open: plan.items
+          .filter((i) => !stillOpen.has(i.assignmentId))
+          .map((i) => i.participantId),
       };
     },
   };

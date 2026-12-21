@@ -91,20 +91,32 @@ export interface AssistantApi {
  * The same assistant built with LangChain: its own endpoints under
  * /langchain-assistant, with the same request and reply shapes.
  */
-export const langchainAssistantApi: AssistantApi = {
-  chat: (messages, clientId, role) =>
-    api
-      .post<AssistantReply>('/langchain-assistant/chat', { messages }, headers(clientId, role))
-      .then((r) => r.data),
-  approve: (id, clientId, role) =>
-    api
-      .post<ActionView>(`/langchain-assistant/actions/${id}/approve`, {}, headers(clientId, role))
-      .then((r) => r.data),
-  reject: (id, clientId, role) =>
-    api
-      .post<ActionView>(`/langchain-assistant/actions/${id}/reject`, {}, headers(clientId, role))
-      .then((r) => r.data),
-};
+export const langchainAssistantApi = assistantApiAt('/langchain-assistant');
+
+/** The same assistant run by LangGraph: endpoints under /langgraph-assistant. */
+export const langgraphAssistantApi = assistantApiAt('/langgraph-assistant');
+
+/** The LangGraph agent's graph, as Mermaid text. */
+export const getLangGraphDiagram = () =>
+  api.get<{ mermaid: string }>('/langgraph-assistant/graph').then((r) => r.data.mermaid);
+
+/** chat, approve and reject for a backend whose endpoints live under `base`. */
+function assistantApiAt(base: string): AssistantApi {
+  return {
+    chat: (messages, clientId, role) =>
+      api
+        .post<AssistantReply>(`${base}/chat`, { messages }, headers(clientId, role))
+        .then((r) => r.data),
+    approve: (id, clientId, role) =>
+      api
+        .post<ActionView>(`${base}/actions/${id}/approve`, {}, headers(clientId, role))
+        .then((r) => r.data),
+    reject: (id, clientId, role) =>
+      api
+        .post<ActionView>(`${base}/actions/${id}/reject`, {}, headers(clientId, role))
+        .then((r) => r.data),
+  };
+}
 
 /** A question on the page, and its reply once it has one. */
 export interface ChatEntry {

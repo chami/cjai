@@ -48,11 +48,11 @@ export type ToolCallingModel = Runnable<BaseMessage[], AIMessage>;
 
 @Injectable()
 export class LangChainAssistantService {
-  private readonly logger = new Logger(LangChainAssistantService.name);
+  protected readonly logger = new Logger(LangChainAssistantService.name);
   private readonly model: string;
 
   constructor(
-    private readonly assistant: AssistantService,
+    protected readonly assistant: AssistantService,
     private readonly source: AssessmentDbSource,
     private readonly config: ConfigService,
     @Optional() private readonly logs?: LlmLogStore,
@@ -93,27 +93,7 @@ export class LangChainAssistantService {
     const byName = new Map(tools.map((t) => [t.name, t]));
     const model = this.bindModel(tools);
 
-    const messages: BaseMessage[] = [
-      // Content blocks so the system prompt can be cached, as before.
-      new SystemMessage({
-        content: [
-          {
-            type: 'text',
-            text: systemPrompt(
-              organisation,
-              new Date().toISOString().slice(0, 10),
-              ctx.role,
-            ),
-            cache_control: { type: 'ephemeral' },
-          },
-        ],
-      }),
-      ...history.map((m) =>
-        m.role === 'user'
-          ? new HumanMessage(m.content)
-          : new AIMessage(m.content),
-      ),
-    ];
+    const messages = this.startMessages(organisation, history, ctx);
     const reply: AssistantReply = {
       reply: '',
       toolCalls: [],
@@ -165,7 +145,36 @@ export class LangChainAssistantService {
     return reply;
   }
 
-  private async invoke(
+  /** The system prompt (cached) and the conversation so far, as LangChain messages. */
+  protected startMessages(
+    organisation: string,
+    history: ChatMessageDto[],
+    ctx: ToolContext,
+  ): BaseMessage[] {
+    return [
+      // Content blocks so the system prompt can be cached.
+      new SystemMessage({
+        content: [
+          {
+            type: 'text',
+            text: systemPrompt(
+              organisation,
+              new Date().toISOString().slice(0, 10),
+              ctx.role,
+            ),
+            cache_control: { type: 'ephemeral' },
+          },
+        ],
+      }),
+      ...history.map((m) =>
+        m.role === 'user'
+          ? new HumanMessage(m.content)
+          : new AIMessage(m.content),
+      ),
+    ];
+  }
+
+  protected async invoke(
     model: ToolCallingModel,
     messages: BaseMessage[],
   ): Promise<AIMessage> {
@@ -182,7 +191,7 @@ export class LangChainAssistantService {
   }
 
   /** The organisation's name; 404 for an unknown client id. */
-  private organisation(clientId: string): string {
+  protected organisation(clientId: string): string {
     const row = this.source
       .get()
       .prepare('SELECT name FROM clients WHERE id = ?')
@@ -192,7 +201,7 @@ export class LangChainAssistantService {
   }
 
   /** Each tool call is a row on the Logs page (type "Tool"). */
-  private logToolCall(r: ToolCallRecord, ctx: ToolContext) {
+  protected logToolCall(r: ToolCallRecord, ctx: ToolContext) {
     this.logs?.record({
       kind: 'tool',
       model: r.name,
@@ -211,7 +220,7 @@ export class LangChainAssistantService {
 }
 
 /** The answer text, with a note when it was cut short or declined. */
-function finalText(ai: AIMessage): string {
+export function finalText(ai: AIMessage): string {
   const text = (
     typeof ai.content === 'string'
       ? ai.content

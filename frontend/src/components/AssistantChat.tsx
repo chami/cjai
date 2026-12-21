@@ -295,7 +295,7 @@ export default function AssistantChat({
       <div className='flex flex-wrap items-start justify-between gap-3'>
         <div>
           <h1 className='text-xl font-semibold text-gray-900'>{title}</h1>
-          <p className='mt-1 text-sm text-gray-500'>{description}</p>
+          <div className='mt-1 text-sm text-gray-500'>{description}</div>
         </div>
         <div className='flex items-center gap-2'>
           <label className='flex items-center gap-2 text-sm text-gray-700'>

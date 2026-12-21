@@ -8,6 +8,7 @@ const LINKS = [
   { to: '/data/ask', label: 'Ask Data', end: false },
   { to: '/assistant', label: 'Assistant', end: true },
   { to: '/assistant-langchain', label: 'Assistant (LangChain)', end: false },
+  { to: '/assistant-langgraph', label: 'Assistant (LangGraph)', end: false },
   { to: '/logs', label: 'AI Logs', end: false },
 ];
 

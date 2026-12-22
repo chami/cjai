@@ -10,6 +10,7 @@ const LINKS = [
   { to: '/assistant-langchain', label: 'Assistant (LangChain)', end: false },
   { to: '/assistant-langgraph', label: 'Assistant (LangGraph)', end: false },
   { to: '/assistant-memory', label: 'Assistant (memory)', end: false },
+  { to: '/assistant-approval', label: 'Assistant (approval)', end: false },
   { to: '/logs', label: 'AI Logs', end: false },
 ];
 

@@ -45,4 +45,10 @@ export class ThreadView {
   @ApiProperty() threadId!: string;
   @ApiProperty() title!: string;
   @ApiProperty({ type: [ThreadEntry] }) entries!: ThreadEntry[];
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'Step 3: the action the paused run is waiting for',
+  })
+  waitingFor?: string | null;
 }

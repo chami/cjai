@@ -83,8 +83,12 @@ export const rejectAction = (id: string, clientId: string, role: Role) =>
 /** What the chat page needs from a backend: chat, approve, reject. */
 export interface AssistantApi {
   chat: (messages: ChatMessage[], clientId: string, role: Role) => Promise<AssistantReply>;
-  approve: (id: string, clientId: string, role: Role) => Promise<ActionView>;
-  reject: (id: string, clientId: string, role: Role) => Promise<ActionView>;
+  /**
+   * Returns the decided action; a backend that resumes a paused run (step 3)
+   * also returns Claude's follow-up.
+   */
+  approve: (id: string, clientId: string, role: Role) => Promise<ActionView | DecisionReply>;
+  reject: (id: string, clientId: string, role: Role) => Promise<ActionView | DecisionReply>;
 }
 
 /**
@@ -154,6 +158,51 @@ export const getMemoryThread = (threadId: string, clientId: string, role: Role) 
 
 /** Approve and reject for the memory assistant (chat is `memoryChat`). */
 export const memoryAssistantApi = assistantApiAt('/langgraph-memory');
+
+/** Step 3: deciding resumes the paused run; Claude may answer straight away. */
+export interface DecisionReply {
+  action: ActionView;
+  followUp?: AssistantReply;
+}
+
+/** Step 3: a reply that may stop at an action waiting for a decision. */
+export interface ApprovalReply extends MemoryReply {
+  waitingFor: string | null;
+}
+
+export const approvalChat = (
+  message: string,
+  threadId: string | undefined,
+  clientId: string,
+  role: Role,
+) =>
+  api
+    .post<ApprovalReply>('/langgraph-approval/chat', { message, threadId }, headers(clientId, role))
+    .then((r) => r.data);
+
+export const getApprovalThread = (threadId: string, clientId: string, role: Role) =>
+  api
+    .get<MemoryThread & { waitingFor: string | null }>(
+      `/langgraph-approval/threads/${threadId}`,
+      headers(clientId, role),
+    )
+    .then((r) => r.data);
+
+/** Approve or reject the action a paused run is waiting for; the run resumes. */
+export const decideInThread = (
+  threadId: string,
+  actionId: string,
+  decision: 'approve' | 'reject',
+  clientId: string,
+  role: Role,
+) =>
+  api
+    .post<DecisionReply>(
+      `/langgraph-approval/threads/${threadId}/actions/${actionId}/${decision}`,
+      {},
+      headers(clientId, role),
+    )
+    .then((r) => r.data);
 
 /** A question on the page, and its reply once it has one. */
 export interface ChatEntry {

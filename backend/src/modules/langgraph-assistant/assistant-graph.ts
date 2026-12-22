@@ -104,6 +104,21 @@ export function lastTurns(
 
 /** Builds and compiles the graph for one request (the tools depend on the caller). */
 export function buildAssistantGraph(deps: GraphDeps) {
+  const { agent, tools, next } = assistantNodes(deps);
+  return new StateGraph(AssistantState)
+    .addNode('agent', agent)
+    .addNode('tools', tools)
+    .addEdge(START, 'agent')
+    .addConditionalEdges('agent', next, ['tools', END])
+    .addEdge('tools', 'agent')
+    .compile({ checkpointer: deps.checkpointer });
+}
+
+/**
+ * The agent and tools nodes and the edge after agent, shared by every graph
+ * built on this one (step 3 adds an approval node).
+ */
+export function assistantNodes(deps: GraphDeps) {
   /** Node: ask the model, given everything so far. */
   const agent = async (state: AssistantStateType) => {
     const context = lastTurns(state.messages, deps.maxContextTurns);
@@ -133,16 +148,10 @@ export function buildAssistantGraph(deps: GraphDeps) {
     const last = state.messages.at(-1) as AIMessage;
     if (!last.tool_calls?.length) return END; // an answer
     if (state.turns >= MAX_TURNS) return END; // safety limit
-    return 'tools';
+    return 'tools' as const;
   };
 
-  return new StateGraph(AssistantState)
-    .addNode('agent', agent)
-    .addNode('tools', tools)
-    .addEdge(START, 'agent')
-    .addConditionalEdges('agent', next, ['tools', END])
-    .addEdge('tools', 'agent')
-    .compile({ checkpointer: deps.checkpointer });
+  return { agent, tools, next };
 }
 
 /** The last AIMessage in a run's messages. */

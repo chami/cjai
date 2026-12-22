@@ -3,6 +3,7 @@ import AskData from '@/pages/AskData';
 import AskDocuments from '@/pages/AskDocuments';
 import AskLangChain from '@/pages/AskLangChain';
 import Assistant from '@/pages/Assistant';
+import AssistantApproval from '@/pages/AssistantApproval';
 import AssistantLangChain from '@/pages/AssistantLangChain';
 import AssistantLangGraph from '@/pages/AssistantLangGraph';
 import AssistantMemory from '@/pages/AssistantMemory';
@@ -24,6 +25,7 @@ export const router = createBrowserRouter([
       { path: '/assistant-langchain', element: <AssistantLangChain /> },
       { path: '/assistant-langgraph', element: <AssistantLangGraph /> },
       { path: '/assistant-memory', element: <AssistantMemory /> },
+      { path: '/assistant-approval', element: <AssistantApproval /> },
       { path: '/logs', element: <Logs /> },
     ],
   },

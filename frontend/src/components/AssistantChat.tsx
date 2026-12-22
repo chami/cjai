@@ -214,12 +214,15 @@ export default function AssistantChat({
   api,
   restore,
   onNewConversation,
+  waitForDecisions = false,
 }: {
   title: string;
   description: ReactNode;
   api: AssistantApi;
   restore?: (clientId: string, role: Role) => Promise<RestoredEntry[]>;
   onNewConversation?: (clientId: string, role: Role) => void;
+  /** Step 3: no new message while an action waits for a decision. */
+  waitForDecisions?: boolean;
 }) {
   const clients = useQuery({ queryKey: ['sql-clients'], queryFn: getSqlClients, retry: false });
   const [clientId, setClientId] = useState('');
@@ -251,9 +254,14 @@ export default function AssistantChat({
     };
   }, [restore, clientId, role]);
 
+  // A paused run cannot take a new message until its action is decided.
+  const waiting =
+    waitForDecisions &&
+    entries.some((e) => e.reply?.pendingActions.some((a) => a.status === 'pending'));
+
   const send = async (question: string) => {
     const q = question.trim();
-    if (!q || !clientId || pending) return;
+    if (!q || !clientId || pending || waiting) return;
     const messages = buildHistory(entries, q);
     const id = Date.now();
     setEntries((prev) => [...prev, { id, question: q }]);
@@ -269,24 +277,32 @@ export default function AssistantChat({
     }
   };
 
-  /** Approve or reject, then show the action's new state in its card. */
+  /**
+   * Approve or reject, then show the action's new state in its card. If the
+   * backend resumed a paused run, add Claude's follow-up to the same answer.
+   */
   const decide = async (entryId: number, actionId: string, decision: 'approve' | 'reject') => {
     const call = decision === 'approve' ? api.approve : api.reject;
-    const updated = await call(actionId, clientId, role);
+    const result = await call(actionId, clientId, role);
+    const updated = 'action' in result ? result.action : result;
+    const followUp = 'action' in result ? result.followUp : undefined;
     setEntries((prev) =>
-      prev.map((e) =>
-        e.id === entryId && e.reply
-          ? {
-              ...e,
-              reply: {
+      prev.map((e) => {
+        if (e.id !== entryId || !e.reply) return e;
+        const actions = e.reply.pendingActions.map((a) => (a.id === actionId ? updated : a));
+        return {
+          ...e,
+          reply: followUp
+            ? {
                 ...e.reply,
-                pendingActions: e.reply.pendingActions.map((a) =>
-                  a.id === actionId ? updated : a,
-                ),
-              },
-            }
-          : e,
-      ),
+                reply: [e.reply.reply, followUp.reply].filter(Boolean).join('\n\n'),
+                toolCalls: [...e.reply.toolCalls, ...followUp.toolCalls],
+                pendingActions: [...actions, ...followUp.pendingActions],
+                turns: e.reply.turns + followUp.turns,
+              }
+            : { ...e.reply, pendingActions: actions },
+        };
+      }),
     );
   };
 
@@ -424,6 +440,11 @@ export default function AssistantChat({
         <div ref={bottom} />
       </div>
 
+      {waiting && (
+        <p className='mt-3 text-sm text-amber-700'>
+          Approve or reject the waiting action to continue the conversation.
+        </p>
+      )}
       <form onSubmit={onSubmit} className='mt-4 flex gap-2'>
         <textarea
           aria-label='Message'
@@ -437,7 +458,7 @@ export default function AssistantChat({
         />
         <button
           type='submit'
-          disabled={!input.trim() || !clientId || pending}
+          disabled={!input.trim() || !clientId || pending || waiting}
           className='self-end rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50'
         >
           {pending ? 'Working…' : 'Send'}

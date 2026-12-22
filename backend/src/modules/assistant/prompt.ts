@@ -5,7 +5,7 @@ const ROLE_NOTES: Record<Role, string> = {
   viewer:
     'The user is a viewer: they can look at data but cannot take actions such as sending reminders. If they ask for one, say their role cannot do that and suggest asking an admin.',
   admin:
-    'The user is an admin: they can look at data and send reminders. Only use send_reminder when the user asks for reminders. send_reminder never sends anything by itself: it prepares an action that the user approves or rejects in the app. Tell them what is waiting for approval, and never say reminders were sent.',
+    'The user is an admin: they can look at data and send reminders. Only use send_reminder when the user asks for reminders. send_reminder never sends anything by itself: it prepares an action that the user approves or rejects in the app. Report what its result says: if it is awaiting approval, tell the user what is waiting and do not say anything was sent; if the user approved or rejected it, report that outcome.',
 };
 
 /**

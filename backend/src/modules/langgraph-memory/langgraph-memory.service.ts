@@ -17,7 +17,8 @@ import {
   HumanMessage,
   ToolMessage,
 } from '@langchain/core/messages';
-import type { BaseCheckpointSaver } from '@langchain/langgraph';
+import type { RunnableConfig } from '@langchain/core/runnables';
+import type { BaseCheckpointSaver, StateSnapshot } from '@langchain/langgraph';
 import {
   Inject,
   Injectable,
@@ -39,11 +40,19 @@ import {
   buildAssistantGraph,
   lastAiMessage,
   MAX_TURNS,
+  type AssistantStateType,
+  type GraphDeps,
 } from '../langgraph-assistant/assistant-graph';
 import { LlmLogStore } from '../llm-log/llm-log.store';
 import { AssessmentDbSource } from '../sql/assessment-db.source';
 import { MemoryReply, ThreadEntry, ThreadView } from './dto/memory.dto';
 import { ThreadStore } from './thread.store';
+
+/** What the service needs from a compiled graph with memory. */
+export interface ThreadGraph {
+  invoke(input: unknown, config: RunnableConfig): Promise<AssistantStateType>;
+  getState(config: RunnableConfig): Promise<StateSnapshot>;
+}
 
 /** Nest token for the LangGraph checkpointer. */
 export const CHECKPOINTER = Symbol('LANGGRAPH_CHECKPOINTER');
@@ -60,9 +69,9 @@ export class LangGraphMemoryService extends LangChainAssistantService {
     assistant: AssistantService,
     source: AssessmentDbSource,
     config: ConfigService,
-    private readonly actions: AssistantStore,
-    private readonly threads: ThreadStore,
-    @Inject(CHECKPOINTER) private readonly checkpointer: BaseCheckpointSaver,
+    protected readonly actions: AssistantStore,
+    protected readonly threads: ThreadStore,
+    @Inject(CHECKPOINTER) protected readonly checkpointer: BaseCheckpointSaver,
     @Optional() logs?: LlmLogStore,
   ) {
     super(assistant, source, config, logs);
@@ -154,22 +163,39 @@ export class LangGraphMemoryService extends LangChainAssistantService {
     return { threadId: thread.id, title: thread.title, entries };
   }
 
-  private ownThread(threadId: string, ctx: ToolContext) {
+  protected ownThread(threadId: string, ctx: ToolContext) {
     const thread = this.threads.get(threadId, ctx);
     // Someone else's thread looks the same as a missing one.
     if (!thread) throw new NotFoundException(`No conversation ${threadId}`);
     return thread;
   }
 
-  /** The step 1 graph, with the system prompt, a context limit and memory. */
-  private graphFor(ctx: ToolContext, organisation: string, connect = true) {
+  /** The graph for this caller, with the system prompt, a context limit and memory. */
+  protected graphFor(
+    ctx: ToolContext,
+    organisation: string,
+    connect = true,
+  ): ThreadGraph {
+    return this.buildGraph(this.graphDeps(ctx, organisation, connect));
+  }
+
+  /** Which graph to run. Step 2 runs the step 1 graph; step 3 overrides this. */
+  protected buildGraph(deps: GraphDeps): ThreadGraph {
+    return buildAssistantGraph(deps) as unknown as ThreadGraph;
+  }
+
+  protected graphDeps(
+    ctx: ToolContext,
+    organisation: string,
+    connect: boolean,
+  ): GraphDeps {
     const registry = this.assistant.registry;
     const tools = langChainTools(registry, ctx);
     const bound = connect ? this.bindModel(tools) : undefined;
     const model = {
       invoke: (messages: BaseMessage[]) => this.invoke(bound!, messages),
     } as unknown as ToolCallingModel;
-    return buildAssistantGraph({
+    return {
       model,
       tools: new Map(tools.map((t) => [t.name, t])),
       registry,
@@ -179,11 +205,11 @@ export class LangGraphMemoryService extends LangChainAssistantService {
       system: this.startMessages(organisation, [], ctx)[0],
       maxContextTurns: MAX_CONTEXT_TURNS,
       checkpointer: this.checkpointer,
-    });
+    };
   }
 }
 
-function toolCallView(r: ToolCallRecord, turn: number) {
+export function toolCallView(r: ToolCallRecord, turn: number) {
   return {
     name: r.name,
     input: r.input,

@@ -5,6 +5,7 @@ import AskLangChain from '@/pages/AskLangChain';
 import Assistant from '@/pages/Assistant';
 import AssistantLangChain from '@/pages/AssistantLangChain';
 import AssistantLangGraph from '@/pages/AssistantLangGraph';
+import AssistantMemory from '@/pages/AssistantMemory';
 import Chat from '@/pages/Chat';
 import Logs from '@/pages/Logs';
 import UploadDocuments from '@/pages/UploadDocuments';
@@ -22,6 +23,7 @@ export const router = createBrowserRouter([
       { path: '/assistant', element: <Assistant /> },
       { path: '/assistant-langchain', element: <AssistantLangChain /> },
       { path: '/assistant-langgraph', element: <AssistantLangGraph /> },
+      { path: '/assistant-memory', element: <AssistantMemory /> },
       { path: '/logs', element: <Logs /> },
     ],
   },

@@ -10,6 +10,7 @@ import { ImagesModule } from './modules/images/images.module';
 import { LangChainAssistantModule } from './modules/langchain-assistant/langchain-assistant.module';
 import { LangChainModule } from './modules/langchain/langchain.module';
 import { LangGraphAssistantModule } from './modules/langgraph-assistant/langgraph-assistant.module';
+import { LangGraphMemoryModule } from './modules/langgraph-memory/langgraph-memory.module';
 import { LlmLogModule } from './modules/llm-log/llm-log.module';
 import { RagModule } from './modules/rag/rag.module';
 import { SqlModule } from './modules/sql/sql.module';
@@ -28,6 +29,7 @@ import { SqlModule } from './modules/sql/sql.module';
     AssistantModule,
     LangChainAssistantModule,
     LangGraphAssistantModule,
+    LangGraphMemoryModule,
   ],
   controllers: [HealthController],
 })

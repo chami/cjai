@@ -23,6 +23,7 @@
  */
 import { AIMessage, BaseMessage } from '@langchain/core/messages';
 import type { DynamicStructuredTool } from '@langchain/core/tools';
+import type { BaseCheckpointSaver } from '@langchain/langgraph';
 import {
   Annotation,
   END,
@@ -44,12 +45,18 @@ export const MAX_TURNS = 8;
  */
 export const AssistantState = Annotation.Root({
   ...MessagesAnnotation.spec,
-  /** Every tool call this run, with its result. New records are appended. */
+  /**
+   * Every tool call, with its result. New records are appended; with memory
+   * they build up over the whole conversation.
+   */
   records: Annotation<(ToolCallRecord & { turn: number })[]>({
     reducer: (current, update) => current.concat(update),
     default: () => [],
   }),
-  /** Model calls so far. Each update replaces the value. */
+  /**
+   * Model calls so far in this run. Each update replaces the value; with
+   * memory, every new message starts it again at 0.
+   */
   turns: Annotation<number>({
     reducer: (_current, update) => update,
     default: () => 0,
@@ -67,13 +74,42 @@ export interface GraphDeps {
   ctx: ToolContext;
   /** Called for each tool call as it finishes (for logging). */
   onToolCall?: (record: ToolCallRecord) => void;
+  /**
+   * Step 2 (memory). A system prompt added in front of the messages on every
+   * model call instead of being saved in the state, so a saved conversation
+   * always gets today's date and the caller's current role.
+   */
+  system?: BaseMessage;
+  /** Step 2. Send the model only the last N user turns (all are still saved). */
+  maxContextTurns?: number;
+  /** Step 2. Saves the state after every node, per thread. */
+  checkpointer?: BaseCheckpointSaver;
+}
+
+/**
+ * The messages from the Nth-last user message on. Cutting at a user message
+ * never separates a tool call from its result, which the API would reject.
+ */
+export function lastTurns(
+  messages: BaseMessage[],
+  maxTurns?: number,
+): BaseMessage[] {
+  if (!maxTurns) return messages;
+  const starts = messages.flatMap((m, i) =>
+    m.getType() === 'human' ? [i] : [],
+  );
+  if (starts.length <= maxTurns) return messages;
+  return messages.slice(starts[starts.length - maxTurns]);
 }
 
 /** Builds and compiles the graph for one request (the tools depend on the caller). */
 export function buildAssistantGraph(deps: GraphDeps) {
   /** Node: ask the model, given everything so far. */
   const agent = async (state: AssistantStateType) => {
-    const ai = await deps.model.invoke(state.messages);
+    const context = lastTurns(state.messages, deps.maxContextTurns);
+    const ai = await deps.model.invoke(
+      deps.system ? [deps.system, ...context] : context,
+    );
     return { messages: [ai], turns: state.turns + 1 };
   };
 
@@ -106,7 +142,7 @@ export function buildAssistantGraph(deps: GraphDeps) {
     .addEdge(START, 'agent')
     .addConditionalEdges('agent', next, ['tools', END])
     .addEdge('tools', 'agent')
-    .compile();
+    .compile({ checkpointer: deps.checkpointer });
 }
 
 /** The last AIMessage in a run's messages. */

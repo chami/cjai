@@ -27,6 +27,12 @@ interface Entry {
   error?: string;
 }
 
+/** A question and its answer from a saved conversation. */
+export interface RestoredEntry {
+  question: string;
+  reply: AssistantReply;
+}
+
 function errorText(e: unknown): string {
   if (isAxiosError(e)) {
     const msg = (e.response?.data as { message?: string | string[] } | undefined)?.message;
@@ -197,17 +203,23 @@ function ToolSteps({ reply }: { reply: AssistantReply }) {
 }
 
 /**
- * The assistant chat screen. The pages pass in which backend to talk to
- * (the hand-written one or the LangChain one); everything else is the same.
+ * The assistant chat screen. The pages pass in which backend to talk to;
+ * everything else is the same. Pages whose server remembers conversations
+ * also pass `restore` (load the saved conversation for this organisation
+ * and role) and `onNewConversation` (forget it).
  */
 export default function AssistantChat({
   title,
   description,
   api,
+  restore,
+  onNewConversation,
 }: {
   title: string;
   description: ReactNode;
   api: AssistantApi;
+  restore?: (clientId: string, role: Role) => Promise<RestoredEntry[]>;
+  onNewConversation?: (clientId: string, role: Role) => void;
 }) {
   const clients = useQuery({ queryKey: ['sql-clients'], queryFn: getSqlClients, retry: false });
   const [clientId, setClientId] = useState('');
@@ -225,6 +237,19 @@ export default function AssistantChat({
   useEffect(() => {
     bottom.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, [entries, pending]);
+
+  // Show the saved conversation for this organisation and role, if any.
+  useEffect(() => {
+    if (!restore || !clientId) return;
+    let current = true;
+    void restore(clientId, role).then((saved) => {
+      if (current && saved.length)
+        setEntries(saved.map((e, i) => ({ id: i + 1, question: e.question, reply: e.reply })));
+    });
+    return () => {
+      current = false;
+    };
+  }, [restore, clientId, role]);
 
   const send = async (question: string) => {
     const q = question.trim();
@@ -330,7 +355,10 @@ export default function AssistantChat({
           </label>
           <button
             type='button'
-            onClick={() => setEntries([])}
+            onClick={() => {
+              onNewConversation?.(clientId, role);
+              setEntries([]);
+            }}
             disabled={entries.length === 0 || pending}
             className='rounded-md border px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50'
           >

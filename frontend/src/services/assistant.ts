@@ -118,6 +118,43 @@ function assistantApiAt(base: string): AssistantApi {
   };
 }
 
+/** The assistant with memory: the server keeps the conversation. */
+export interface MemoryReply extends AssistantReply {
+  /** Send it back to continue the same conversation. */
+  threadId: string;
+}
+
+/** A saved conversation, as the server returns it. */
+export interface MemoryThread {
+  threadId: string;
+  title: string;
+  entries: {
+    question: string;
+    reply: string;
+    toolCalls: ToolCallView[];
+    pendingActions: ActionView[];
+  }[];
+}
+
+/** Sends one message; the server adds it to the thread (or starts one). */
+export const memoryChat = (
+  message: string,
+  threadId: string | undefined,
+  clientId: string,
+  role: Role,
+) =>
+  api
+    .post<MemoryReply>('/langgraph-memory/chat', { message, threadId }, headers(clientId, role))
+    .then((r) => r.data);
+
+export const getMemoryThread = (threadId: string, clientId: string, role: Role) =>
+  api
+    .get<MemoryThread>(`/langgraph-memory/threads/${threadId}`, headers(clientId, role))
+    .then((r) => r.data);
+
+/** Approve and reject for the memory assistant (chat is `memoryChat`). */
+export const memoryAssistantApi = assistantApiAt('/langgraph-memory');
+
 /** A question on the page, and its reply once it has one. */
 export interface ChatEntry {
   question: string;

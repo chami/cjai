@@ -1,6 +1,7 @@
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { LLMResult } from '@langchain/core/outputs';
+import { currentGraphNode, graphNodeFrom } from './graph-node';
 import { systemOf, textOf } from './instrument';
 import { LlmLogStore } from './llm-log.store';
 
@@ -10,6 +11,7 @@ interface Pending {
   system: string | null;
   messages: { role: string; content: unknown }[];
   tools?: unknown[];
+  node?: string;
 }
 
 const ROLE: Record<string, string> = { human: 'user', ai: 'assistant' };
@@ -29,6 +31,8 @@ export class LangChainLogHandler extends BaseCallbackHandler {
     runId: string,
     _parent?: string,
     extraParams?: Record<string, unknown>,
+    _tags?: string[],
+    metadata?: Record<string, unknown>,
   ) {
     const params = extraParams?.invocation_params as
       { model?: string; tools?: unknown[] } | undefined;
@@ -41,6 +45,9 @@ export class LangChainLogHandler extends BaseCallbackHandler {
       system: system ? systemOf(system.content) : null,
       // Tools bound with bindTools() arrive in the request parameters.
       tools: params?.tools,
+      // Which graph node made this call (e.g. "executor › agent"), if any.
+      // LangGraph puts the node path in the run's metadata.
+      node: graphNodeFrom(metadata) ?? currentGraphNode(),
       messages: sent
         .filter((m) => m.type !== 'system')
         .map((m) => ({ role: ROLE[m.type] ?? m.type, content: m.content })),
@@ -75,6 +82,7 @@ export class LangChainLogHandler extends BaseCallbackHandler {
       system: p.system,
       messages: p.messages,
       tools: p.tools,
+      node: p.node,
       response: responseText(gen),
       // LangChain adds cache tokens into input_tokens; split them out so the
       // columns mean the same as for direct Claude calls.
@@ -95,6 +103,7 @@ export class LangChainLogHandler extends BaseCallbackHandler {
       system: p.system,
       messages: p.messages,
       tools: p.tools,
+      node: p.node,
       durationMs: Date.now() - p.t0,
       status: 'error',
       error: err instanceof Error ? err.message : String(err),

@@ -77,7 +77,10 @@ export class LangChainAssistantService {
       // Every model call is logged (AI Logs page), as for the other pages.
       callbacks: this.logs ? [new LangChainLogHandler(this.logs)] : [],
     });
-    return chat.bindTools(tools) as unknown as ToolCallingModel;
+    // With no tools (e.g. writing a final answer), use the model as it is.
+    return (tools.length
+      ? chat.bindTools(tools)
+      : chat) as unknown as ToolCallingModel;
   }
 
   async chat(

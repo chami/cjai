@@ -12,6 +12,7 @@ import { LangChainModule } from './modules/langchain/langchain.module';
 import { LangGraphApprovalModule } from './modules/langgraph-approval/langgraph-approval.module';
 import { LangGraphAssistantModule } from './modules/langgraph-assistant/langgraph-assistant.module';
 import { LangGraphMemoryModule } from './modules/langgraph-memory/langgraph-memory.module';
+import { LangGraphPlannerModule } from './modules/langgraph-planner/langgraph-planner.module';
 import { LlmLogModule } from './modules/llm-log/llm-log.module';
 import { RagModule } from './modules/rag/rag.module';
 import { SqlModule } from './modules/sql/sql.module';
@@ -32,6 +33,7 @@ import { SqlModule } from './modules/sql/sql.module';
     LangGraphAssistantModule,
     LangGraphMemoryModule,
     LangGraphApprovalModule,
+    LangGraphPlannerModule,
   ],
   controllers: [HealthController],
 })

@@ -34,6 +34,7 @@ const LOGS: LlmLog[] = [
     inputTokens: 86,
     outputTokens: 241,
     cacheReadTokens: 3100,
+    node: 'executor › agent',
     costUsd: 0.00579,
     tools: [
       {
@@ -74,6 +75,8 @@ describe('Logs', () => {
     const row = (await screen.findByText('claude-opus-5-5')).closest('tr')!;
     expect(within(row).getByText(/86 \/ 241/)).toBeInTheDocument();
     expect(within(row).getByText('3,100 cached')).toBeInTheDocument();
+    // The graph node that made the call.
+    expect(within(row).getByText('executor › agent')).toBeInTheDocument();
 
     expect(total('Calls')).toBe('3');
     expect(total('Input tokens')).toBe('1,286');

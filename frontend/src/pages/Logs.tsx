@@ -179,6 +179,9 @@ export default function Logs() {
             <tr>
               <th className='p-2'>Time</th>
               <th className='p-2'>Type</th>
+              <th className='p-2' title='The LangGraph node that made the call'>
+                Node
+              </th>
               <th className='p-2'>Model / tool</th>
               <th className='p-2'>Last message</th>
               <th className='p-2 text-right' title='Input excludes cached prompt tokens'>
@@ -212,6 +215,9 @@ export default function Logs() {
                         {kindInfo(l.kind).label}
                       </span>
                     </td>
+                    <td className='whitespace-nowrap p-2 font-mono text-xs text-gray-600'>
+                      {l.node ?? <span className='text-gray-300'>-</span>}
+                    </td>
                     <td className='p-2'>{l.model}</td>
                     <td className='max-w-xs truncate p-2 text-gray-600'>
                       {last ? asText(last.content).slice(0, 120) : ''}
@@ -243,7 +249,7 @@ export default function Logs() {
                   </tr>
                   {isOpen && (
                     <tr className='border-t bg-white'>
-                      <td colSpan={9}>
+                      <td colSpan={10}>
                         <Detail log={l} />
                       </td>
                     </tr>

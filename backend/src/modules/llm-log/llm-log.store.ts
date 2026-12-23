@@ -4,6 +4,7 @@ import { mkdirSync } from 'fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname } from 'path';
 import { callCost } from '../claude/pricing';
+import { currentGraphNode } from './graph-node';
 
 /**
  * What was called: a chat model, a tool the app ran for a model, an
@@ -22,6 +23,11 @@ export interface LlmLogInput {
   messages: unknown;
   /** Tool definitions sent with the request (name, description, schema). */
   tools?: unknown;
+  /**
+   * The LangGraph node that made the call, e.g. "executor › agent". Filled in
+   * automatically for calls made while a graph node runs.
+   */
+  node?: string;
   response?: string;
   /** Input tokens billed at the normal rate (excludes cached tokens). */
   inputTokens?: number;
@@ -43,6 +49,8 @@ export interface LlmLogEntry {
   system: string | null;
   messages: unknown;
   tools: unknown[] | null;
+  /** The LangGraph node that made the call, if any. */
+  node: string | null;
   response: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
@@ -96,6 +104,7 @@ export class LlmLogStore implements OnModuleDestroy {
       ['cache_read_tokens', 'INTEGER'],
       ['cache_write_tokens', 'INTEGER'],
       ['tools', 'TEXT'],
+      ['node', 'TEXT'],
     ];
     for (const [name, type] of added) {
       if (!cols.some((c) => c.name === name)) {
@@ -110,9 +119,9 @@ export class LlmLogStore implements OnModuleDestroy {
       this.db
         .prepare(
           `INSERT INTO llm_logs (created_at, kind, model, system, messages,
-             tools, response, input_tokens, output_tokens, cache_read_tokens,
-             cache_write_tokens, duration_ms, status, error)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+             tools, node, response, input_tokens, output_tokens,
+             cache_read_tokens, cache_write_tokens, duration_ms, status, error)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           new Date().toISOString(),
@@ -123,6 +132,7 @@ export class LlmLogStore implements OnModuleDestroy {
           Array.isArray(e.tools) && e.tools.length
             ? JSON.stringify(e.tools)
             : null,
+          e.node ?? currentGraphNode() ?? null,
           e.response ?? null,
           e.inputTokens ?? null,
           e.outputTokens ?? null,
@@ -191,6 +201,7 @@ export class LlmLogStore implements OnModuleDestroy {
       system: (r.system as string | null) ?? null,
       messages: JSON.parse(r.messages as string) as unknown,
       tools: r.tools ? (JSON.parse(r.tools as string) as unknown[]) : null,
+      node: (r.node as string | null) ?? null,
       response: (r.response as string | null) ?? null,
       inputTokens: (r.input_tokens as number | null) ?? null,
       outputTokens: (r.output_tokens as number | null) ?? null,

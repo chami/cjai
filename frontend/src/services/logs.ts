@@ -24,6 +24,8 @@ export interface LlmLog {
   messages: LogMessage[];
   /** Tool definitions sent with the request, if any. */
   tools?: ToolDefinition[] | null;
+  /** The LangGraph node that made the call, e.g. "executor › agent". */
+  node?: string | null;
   response: string | null;
   inputTokens: number | null;
   outputTokens: number | null;

@@ -95,4 +95,28 @@ describe('LangChainLogHandler', () => {
       '[tool_use list_participants] {\n  "name": "Rowan"\n}',
     );
   });
+
+  it('records the LangGraph node from the run metadata', () => {
+    const logs = new LlmLogStore({
+      get: () => ':memory:',
+    } as unknown as ConfigService);
+    const handler = new LangChainLogHandler(logs);
+    handler.handleChatModelStart(
+      {},
+      [[new HumanMessage('hi')]],
+      'run-3',
+      undefined,
+      { invocation_params: { model: 'claude-haiku-5-5' } },
+      [],
+      {
+        langgraph_node: 'agent',
+        langgraph_checkpoint_ns: 'executor:1a2b|agent:3c4d',
+      },
+    );
+    handler.handleLLMEnd(
+      { generations: [[{ text: 'ok' }]] } as unknown as LLMResult,
+      'run-3',
+    );
+    expect(logs.list()[0].node).toBe('executor › agent');
+  });
 });

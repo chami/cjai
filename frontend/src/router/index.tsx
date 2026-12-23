@@ -7,6 +7,7 @@ import AssistantApproval from '@/pages/AssistantApproval';
 import AssistantLangChain from '@/pages/AssistantLangChain';
 import AssistantLangGraph from '@/pages/AssistantLangGraph';
 import AssistantMemory from '@/pages/AssistantMemory';
+import AssistantPlanner from '@/pages/AssistantPlanner';
 import Chat from '@/pages/Chat';
 import Logs from '@/pages/Logs';
 import UploadDocuments from '@/pages/UploadDocuments';
@@ -26,6 +27,7 @@ export const router = createBrowserRouter([
       { path: '/assistant-langgraph', element: <AssistantLangGraph /> },
       { path: '/assistant-memory', element: <AssistantMemory /> },
       { path: '/assistant-approval', element: <AssistantApproval /> },
+      { path: '/assistant-planner', element: <AssistantPlanner /> },
       { path: '/logs', element: <Logs /> },
     ],
   },

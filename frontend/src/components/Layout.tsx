@@ -12,6 +12,7 @@ const LINKS = [
   { to: '/assistant-memory', label: 'Assistant (memory)', end: false },
   { to: '/assistant-approval', label: 'Assistant (approval)', end: false },
   { to: '/assistant-planner', label: 'Assistant (planner)', end: false },
+  { to: '/assistant-recovery', label: 'Assistant (recovery)', end: false },
   { to: '/logs', label: 'AI Logs', end: false },
 ];
 

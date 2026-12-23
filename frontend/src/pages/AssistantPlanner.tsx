@@ -1,6 +1,7 @@
 import Markdown from '@/components/Markdown';
+import PlanView from '@/components/PlanView';
 import type { Role } from '@/services/assistant';
-import { investigate, PlannerAnswer, PlanStep } from '@/services/planner';
+import { investigate, PlannerAnswer } from '@/services/planner';
 import { getSqlClients } from '@/services/sql';
 import { useQuery } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
@@ -12,71 +13,12 @@ const SUGGESTIONS = [
   'Are expired assessments concentrated in particular levels or assessments?',
 ];
 
-const STATUS: Record<PlanStep['status'], { icon: string; label: string; style: string }> = {
-  done: { icon: '✓', label: 'done', style: 'border-green-200 bg-green-50' },
-  pending: { icon: '…', label: 'not done', style: 'border-gray-200 bg-white' },
-  dropped: {
-    icon: '–',
-    label: 'dropped by the replanner',
-    style: 'border-gray-200 bg-gray-50 opacity-60',
-  },
-};
-
 function errorText(e: unknown): string {
   if (isAxiosError(e)) {
     const msg = (e.response?.data as { message?: string | string[] } | undefined)?.message;
     return (Array.isArray(msg) ? msg.join('; ') : msg) ?? e.message;
   }
   return e instanceof Error ? e.message : String(e);
-}
-
-function Plan({ result }: { result: PlannerAnswer }) {
-  return (
-    <ol className='space-y-2' aria-label='Plan'>
-      {result.plan.map((s) => {
-        const calls = result.toolCalls.filter((c) => c.step === s.id);
-        return (
-          <li key={s.id} className={`rounded-lg border p-3 ${STATUS[s.status].style}`}>
-            <div className='flex items-start gap-2'>
-              <span
-                className='w-5 shrink-0 text-center font-mono text-sm'
-                title={STATUS[s.status].label}
-              >
-                {STATUS[s.status].icon}
-              </span>
-              <div className='min-w-0 flex-1'>
-                <p
-                  className={`text-sm font-medium ${s.status === 'dropped' ? 'line-through' : ''}`}
-                >
-                  {s.id}. {s.task}
-                </p>
-                {s.result && (
-                  <div className='mt-1'>
-                    <Markdown text={s.result} />
-                  </div>
-                )}
-                {calls.length > 0 && (
-                  <details className='mt-1'>
-                    <summary className='cursor-pointer text-xs text-gray-500'>
-                      {calls.length} tool call{calls.length === 1 ? '' : 's'}
-                    </summary>
-                    <ul className='mt-1 space-y-1'>
-                      {calls.map((c, i) => (
-                        <li key={i} className='font-mono text-xs text-gray-600'>
-                          <span className={c.isError ? 'text-red-700' : ''}>{c.name}</span>{' '}
-                          {JSON.stringify(c.input)} · {c.durationMs} ms
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-              </div>
-            </div>
-          </li>
-        );
-      })}
-    </ol>
-  );
 }
 
 /** Module 6 step 4: an agent that plans, gathers evidence step by step, then answers. */
@@ -197,7 +139,7 @@ export default function AssistantPlanner() {
         <div className='mt-6 grid gap-6 md:grid-cols-2'>
           <section>
             <h2 className='mb-2 text-sm font-semibold text-gray-700'>The plan</h2>
-            <Plan result={result} />
+            <PlanView result={result} />
             <p className='mt-2 text-xs text-gray-500'>
               {result.plan.filter((s) => s.status === 'done').length} steps carried out
               {result.replans > 0 &&

@@ -19,7 +19,12 @@ import {
   MAX_TURNS,
 } from '../langgraph-assistant/assistant-graph';
 import { PlannerAnswer } from './dto/planner.dto';
-import { buildPlannerGraph, planTools } from './planner-graph';
+import {
+  buildPlannerGraph,
+  type PlannerDeps,
+  type PlannerStateType,
+  planTools,
+} from './planner-graph';
 
 @Injectable()
 export class LangGraphPlannerService extends LangChainAssistantService {
@@ -30,34 +35,11 @@ export class LangGraphPlannerService extends LangChainAssistantService {
     const organisation = this.organisation(ctx.clientId);
     const today = new Date().toISOString().slice(0, 10);
 
-    const graph = buildPlannerGraph({
-      planModel: this.guarded(this.bindModel([planTools.submitPlan])),
-      replanModel: this.guarded(this.bindModel([planTools.updatePlan])),
-      answerModel: this.guarded(this.bindModel([])),
-      runStep: this.stepRunner(organisation, ctx),
-      organisation,
-      today,
-    });
+    const graph = buildPlannerGraph(this.plannerDeps(organisation, today, ctx));
 
     try {
       const final = await graph.invoke({ question }, { recursionLimit: 40 });
-      return {
-        question,
-        plan: final.plan,
-        answer: final.answer,
-        toolCalls: final.records.map((r) => ({
-          name: r.name,
-          input: r.input,
-          output: r.output,
-          isError: r.isError,
-          durationMs: r.durationMs,
-          attempts: r.attempts,
-          turn: r.turn,
-          step: r.step,
-        })),
-        modelCalls: final.modelCalls,
-        replans: final.replans,
-      };
+      return this.toAnswer(final);
     } catch (e) {
       if (e instanceof HttpException) throw e;
       this.logger.error(
@@ -69,11 +51,48 @@ export class LangGraphPlannerService extends LangChainAssistantService {
     }
   }
 
+  /** The models and the step runner the planner graph needs. */
+  protected plannerDeps(
+    organisation: string,
+    today: string,
+    ctx: ToolContext,
+  ): PlannerDeps {
+    return {
+      planModel: this.guarded(this.bindModel([planTools.submitPlan])),
+      replanModel: this.guarded(this.bindModel([planTools.updatePlan])),
+      answerModel: this.guarded(this.bindModel([])),
+      runStep: this.stepRunner(organisation, ctx),
+      organisation,
+      today,
+    };
+  }
+
+  /** The reply for the page, from a finished (or stopped) run's state. */
+  protected toAnswer(state: PlannerStateType): PlannerAnswer {
+    return {
+      question: state.question,
+      plan: state.plan,
+      answer: state.answer,
+      toolCalls: state.records.map((r) => ({
+        name: r.name,
+        input: r.input,
+        output: r.output,
+        isError: r.isError,
+        durationMs: r.durationMs,
+        attempts: r.attempts,
+        turn: r.turn,
+        step: r.step,
+      })),
+      modelCalls: state.modelCalls,
+      replans: state.replans,
+    };
+  }
+
   /**
    * Carries out one plan step: the step 1 graph (agent ⇄ tools) as a
    * sub-agent, with only the read tools. It never prepares a write.
    */
-  private stepRunner(organisation: string, ctx: ToolContext) {
+  protected stepRunner(organisation: string, ctx: ToolContext) {
     const registry = this.readOnlyRegistry();
     const tools = langChainTools(registry, ctx);
     const subAgent = buildAssistantGraph({
@@ -120,7 +139,7 @@ export class LangGraphPlannerService extends LangChainAssistantService {
   }
 
   /** The model, with its errors turned into the usual HTTP errors. */
-  private guarded(model: ToolCallingModel): ToolCallingModel {
+  protected guarded(model: ToolCallingModel): ToolCallingModel {
     return {
       invoke: (messages: BaseMessage[]) => this.invoke(model, messages),
     } as unknown as ToolCallingModel;

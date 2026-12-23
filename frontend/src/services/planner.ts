@@ -4,8 +4,10 @@ import type { Role, ToolCallView } from '@/services/assistant';
 export interface PlanStep {
   id: number;
   task: string;
-  status: 'pending' | 'done' | 'dropped';
+  status: 'pending' | 'done' | 'dropped' | 'failed';
   result?: string;
+  /** Why the step failed (step 5). */
+  error?: string;
 }
 
 export interface PlannerAnswer {

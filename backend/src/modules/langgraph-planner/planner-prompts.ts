@@ -42,6 +42,8 @@ export function replannerPrompt(maxSteps: number): string {
 - "finish" when the results are enough to answer the question well;
 - "continue" when more evidence is needed. You may rewrite the steps not done yet (remaining_steps), for example to dig into something a result revealed, or drop steps that are no longer useful.
 
+If a step failed, you may try another way to get the same evidence, or carry on without it.
+
 At most ${maxSteps} steps can be carried out in total. Call update_plan.`;
 }
 
@@ -52,7 +54,7 @@ Plan:
 ${plan
   .map(
     (s) =>
-      `${s.id}. [${s.status}] ${s.task}${s.result ? `\n   → ${s.result}` : ''}`,
+      `${s.id}. [${s.status}] ${s.task}${s.result ? `\n   → ${s.result}` : ''}${s.error ? `\n   ✗ could not be done: ${s.error}` : ''}`,
   )
   .join('\n')}`;
 }
@@ -61,4 +63,5 @@ export const ANSWER_PROMPT = `Write the final answer to the user's question from
 - Lead with the conclusion in one or two sentences.
 - Then the evidence: the key numbers from the results, as a short list or table.
 - Say what is uncertain or not shown by the data.
+- If a step failed, say what could not be checked.
 - Use only the results given; do not invent numbers.`;

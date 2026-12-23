@@ -16,10 +16,12 @@ export class PlannerAskDto {
 export class PlanStepDto {
   @ApiProperty() id!: number;
   @ApiProperty() task!: string;
-  @ApiProperty({ enum: ['pending', 'done', 'dropped'] })
-  status!: 'pending' | 'done' | 'dropped';
+  @ApiProperty({ enum: ['pending', 'done', 'dropped', 'failed'] })
+  status!: 'pending' | 'done' | 'dropped' | 'failed';
   @ApiPropertyOptional({ description: 'What the step found' })
   result?: string;
+  @ApiPropertyOptional({ description: 'Why the step failed' })
+  error?: string;
 }
 
 export class StepToolCall extends ToolCallView {

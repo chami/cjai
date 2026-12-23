@@ -64,6 +64,12 @@ export class LangChainAssistantService {
   }
 
   /**
+   * How often LangChain itself retries a failed model call. Undefined keeps
+   * LangChain's default; a subclass that retries in its own way sets 0.
+   */
+  protected modelRetries?: number;
+
+  /**
    * The model with these tools bound. LangChain turns each tool into the
    * Anthropic tool format. Overridable in tests.
    */
@@ -74,6 +80,9 @@ export class LangChainAssistantService {
       model: this.model,
       maxTokens: 4096,
       apiKey: this.config.get<string>('ANTHROPIC_API_KEY'),
+      ...(this.modelRetries === undefined
+        ? {}
+        : { maxRetries: this.modelRetries }),
       // Every model call is logged (AI Logs page), as for the other pages.
       callbacks: this.logs ? [new LangChainLogHandler(this.logs)] : [],
     });

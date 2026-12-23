@@ -22,7 +22,14 @@ import {
   ToolMessage,
 } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
-import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
+import {
+  Annotation,
+  END,
+  START,
+  StateGraph,
+  type BaseCheckpointSaver,
+  type RetryPolicy,
+} from '@langchain/langgraph';
 import { JsonSchema, toApiSchema, validate } from '../assistant/json-schema';
 import type { ToolCallRecord } from '../assistant/tool-registry';
 import {
@@ -45,9 +52,12 @@ export const MAX_PLAN_SIZE = 5;
 export interface PlanStep {
   id: number;
   task: string;
-  status: 'pending' | 'done' | 'dropped';
+  /** failed (step 5): the step could not be done; `error` says why. */
+  status: 'pending' | 'done' | 'dropped' | 'failed';
   /** What the executor found (when done). */
   result?: string;
+  /** Why the step failed (step 5). */
+  error?: string;
 }
 
 export type StepRecord = ToolCallRecord & { step: number; turn: number };
@@ -199,6 +209,17 @@ export interface PlannerDeps {
   }>;
   organisation: string;
   today: string;
+  /**
+   * Step 5 (retry and recovery), all optional:
+   * - retryPolicy: run a node again when it fails for a temporary reason.
+   * - isTemporary: which errors are temporary. A step that fails for any
+   *   other reason is marked failed instead of stopping the run.
+   * - checkpointer: save the state after every node, so a run that stops
+   *   can be resumed from where it stopped.
+   */
+  retryPolicy?: RetryPolicy;
+  isTemporary?: (e: unknown) => boolean;
+  checkpointer?: BaseCheckpointSaver;
 }
 
 export function buildPlannerGraph(deps: PlannerDeps) {
@@ -226,9 +247,21 @@ export function buildPlannerGraph(deps: PlannerDeps) {
   /** Node: carry out the next pending step. */
   const executor = async (state: PlannerStateType) => {
     const step = state.plan.find((s) => s.status === 'pending')!;
-    const run = await deps.runStep(
-      executorTask(state.question, state.plan, step),
-    );
+    let run: Awaited<ReturnType<PlannerDeps['runStep']>>;
+    try {
+      run = await deps.runStep(executorTask(state.question, state.plan, step));
+    } catch (e) {
+      // Temporary (or no fallback set up): fail the node, so the retry
+      // policy runs it again, and if that is not enough the run stops and
+      // can be resumed. Anything else: work around it.
+      if (!deps.isTemporary || deps.isTemporary(e)) throw e;
+      const error = e instanceof Error ? e.message : String(e);
+      return {
+        plan: state.plan.map((s) =>
+          s.id === step.id ? { ...s, status: 'failed' as const, error } : s,
+        ),
+      };
+    }
     const result =
       run.result.length > 1500 ? `${run.result.slice(0, 1500)}…` : run.result;
     return {
@@ -242,7 +275,10 @@ export function buildPlannerGraph(deps: PlannerDeps) {
 
   /** Node: finish, or continue (possibly with revised remaining steps). */
   const replanner = async (state: PlannerStateType) => {
-    const done = state.plan.filter((s) => s.status === 'done');
+    // Failed steps count too: a step that keeps failing must not run forever.
+    const done = state.plan.filter(
+      (s) => s.status === 'done' || s.status === 'failed',
+    );
     const drop = (plan: PlanStep[]) =>
       plan.map((s) =>
         s.status === 'pending' ? { ...s, status: 'dropped' as const } : s,
@@ -308,14 +344,14 @@ export function buildPlannerGraph(deps: PlannerDeps) {
   };
 
   return new StateGraph(PlannerState)
-    .addNode('planner', planner)
-    .addNode('executor', executor)
-    .addNode('replanner', replanner)
-    .addNode('write_answer', answer)
+    .addNode('planner', planner, { retryPolicy: deps.retryPolicy })
+    .addNode('executor', executor, { retryPolicy: deps.retryPolicy })
+    .addNode('replanner', replanner, { retryPolicy: deps.retryPolicy })
+    .addNode('write_answer', answer, { retryPolicy: deps.retryPolicy })
     .addEdge(START, 'planner')
     .addEdge('planner', 'executor')
     .addEdge('executor', 'replanner')
     .addConditionalEdges('replanner', next, ['executor', 'write_answer'])
     .addEdge('write_answer', END)
-    .compile();
+    .compile({ checkpointer: deps.checkpointer });
 }

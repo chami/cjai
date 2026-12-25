@@ -11,6 +11,7 @@ import { LangChainAssistantModule } from './modules/langchain-assistant/langchai
 import { LangChainModule } from './modules/langchain/langchain.module';
 import { LangGraphApprovalModule } from './modules/langgraph-approval/langgraph-approval.module';
 import { LangGraphAssistantModule } from './modules/langgraph-assistant/langgraph-assistant.module';
+import { LangGraphInvestigationModule } from './modules/langgraph-investigation/langgraph-investigation.module';
 import { LangGraphMemoryModule } from './modules/langgraph-memory/langgraph-memory.module';
 import { LangGraphPlannerModule } from './modules/langgraph-planner/langgraph-planner.module';
 import { LangGraphRecoveryModule } from './modules/langgraph-recovery/langgraph-recovery.module';
@@ -36,6 +37,7 @@ import { SqlModule } from './modules/sql/sql.module';
     LangGraphApprovalModule,
     LangGraphPlannerModule,
     LangGraphRecoveryModule,
+    LangGraphInvestigationModule,
   ],
   controllers: [HealthController],
 })

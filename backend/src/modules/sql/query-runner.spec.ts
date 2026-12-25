@@ -35,7 +35,7 @@ describe('runInChildProcess', () => {
       ),
       10_000,
     );
-    expect(r).toEqual({ columns: ['n'], rows: [{ n: 14 }], truncated: false });
+    expect(r).toEqual({ columns: ['n'], rows: [{ n: 60 }], truncated: false });
   });
 
   it('keeps the per-client lock-down inside the query process', async () => {
@@ -43,7 +43,7 @@ describe('runInChildProcess', () => {
       job('SELECT COUNT(*) AS n FROM participants'),
       10_000,
     );
-    expect(r.rows).toEqual([{ n: 14 }]); // C-02 only, not all 41
+    expect(r.rows).toEqual([{ n: 60 }]); // C-02 only, not all 172
     await expect(
       runInChildProcess(job('SELECT COUNT(*) FROM main.participants'), 10_000),
     ).rejects.toThrow(/not authorized|prohibited/);

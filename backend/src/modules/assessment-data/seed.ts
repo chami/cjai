@@ -7,6 +7,14 @@
  * printed in their PDFs (see synthetic-reports.ts).
  */
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  buildCampaignData,
+  CAMPAIGN_SCHEMA,
+  CAMPAIGN_TABLES,
+  type CampaignRow,
+  type InvitationRow,
+  type ReminderRow,
+} from './campaigns';
 import { ASSESSMENT_SCHEMA, ASSESSMENT_TABLES } from './schema';
 import { buildReport, COMPETENCIES, PEOPLE, rng } from './synthetic-reports';
 
@@ -68,7 +76,14 @@ export interface SeedData {
   competencies: CompetencyRow[];
   assignments: AssignmentRow[];
   scores: ScoreRow[];
+  campaigns: CampaignRow[];
+  campaign_invitations: InvitationRow[];
+  campaign_reminders: ReminderRow[];
 }
+
+/** Every table the seed loads, in dependency order. */
+export const SEED_TABLES = [...ASSESSMENT_TABLES, ...CAMPAIGN_TABLES] as const;
+type SeedTable = (typeof SEED_TABLES)[number];
 
 export const CLIENTS: ClientRow[] = [
   { id: 'C-01', name: 'Lumen Freight', industry: 'Logistics' },
@@ -415,13 +430,20 @@ export function buildSeedData(seed = 42): SeedData {
     }
   }
 
+  // Campaigns (Module 6 deliverable) come last, from their own random
+  // stream, so every row above stays exactly as it was.
+  const campaignData = buildCampaignData(participants, seed);
+
   return {
     clients: CLIENTS,
-    participants,
+    participants: [...participants, ...campaignData.participants],
     assessments: ASSESSMENTS,
     competencies,
     assignments,
     scores,
+    campaigns: campaignData.campaigns,
+    campaign_invitations: campaignData.campaign_invitations,
+    campaign_reminders: campaignData.campaign_reminders,
   };
 }
 
@@ -432,15 +454,16 @@ export function buildSeedData(seed = 42): SeedData {
 export function seedAssessmentDatabase(
   db: DatabaseSync,
   data: SeedData = buildSeedData(),
-): Record<(typeof ASSESSMENT_TABLES)[number], number> {
+): Record<SeedTable, number> {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec('BEGIN');
   try {
-    for (const table of [...ASSESSMENT_TABLES].reverse()) {
+    for (const table of [...SEED_TABLES].reverse()) {
       db.exec(`DROP TABLE IF EXISTS ${table}`);
     }
     db.exec(ASSESSMENT_SCHEMA);
-    for (const table of ASSESSMENT_TABLES) {
+    db.exec(CAMPAIGN_SCHEMA);
+    for (const table of SEED_TABLES) {
       const rows = data[table] as unknown as Record<
         string,
         string | number | null
@@ -458,8 +481,8 @@ export function seedAssessmentDatabase(
     throw e;
   }
 
-  const counts = {} as Record<(typeof ASSESSMENT_TABLES)[number], number>;
-  for (const table of ASSESSMENT_TABLES) {
+  const counts = {} as Record<SeedTable, number>;
+  for (const table of SEED_TABLES) {
     const r = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as {
       n: number;
     };

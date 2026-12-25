@@ -14,11 +14,13 @@
  * 3. Authorizer: SQLite asks it about every operation. It allows only SELECT,
  *    reading columns and calling functions, and refuses reading the real
  *    client-owned tables except through the views (so "main.participants"
- *    fails). Writes, PRAGMA, ATTACH and sqlite_master are refused.
+ *    fails). Tables outside Ask Data's list are refused. Writes, PRAGMA,
+ *    ATTACH and sqlite_master are refused.
  * 4. The connection is opened read-only, and at most maxRows rows are read.
  */
 import { DatabaseSync } from 'node:sqlite';
 import {
+  ALLOWED_TABLES,
   CLIENT_COLUMNS,
   CLIENT_KEY,
   stripLiteralsAndComments,
@@ -70,6 +72,11 @@ export function scopeToClient(db: DatabaseSync, clientId: string): void {
       if (action !== SQLITE_READ) return SQLITE_OK;
       const name = table?.toLowerCase() ?? '';
       if (name.startsWith('sqlite_')) return SQLITE_DENY;
+      // Only Ask Data's own tables: other tables in the file (e.g. campaigns)
+      // have no filtered view here, so they are refused outright. (SQLite
+      // names the real table or view on every read, also inside CTEs, but
+      // leaves the database empty for COUNT(*), so the name alone decides.)
+      if (!ALLOWED_TABLES.includes(name)) return SQLITE_DENY;
       // A real client-owned table may only be read by one of our views.
       if (database === 'main' && !viaView && name in CLIENT_COLUMNS) {
         return SQLITE_DENY;

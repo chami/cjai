@@ -72,6 +72,18 @@ describe('scopeToClient', () => {
     }
   });
 
+  it('refuses tables that are not part of Ask Data, such as campaigns', () => {
+    for (const sql of [
+      'SELECT COUNT(*) FROM campaigns',
+      'SELECT * FROM main.campaign_invitations',
+      'SELECT (SELECT COUNT(*) FROM campaign_reminders) AS n',
+    ]) {
+      expect(() => runQuery(db, sql, 'C-02', 10)).toThrow(
+        /not authorized|prohibited/,
+      );
+    }
+  });
+
   it('refuses writes, PRAGMA, ATTACH and schema reads', () => {
     for (const sql of [
       'DELETE FROM main.scores',

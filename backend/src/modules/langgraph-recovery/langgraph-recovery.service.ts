@@ -80,6 +80,47 @@ export function isTemporaryError(err: unknown): boolean {
   return typeof e?.name === 'string' && /Connection|Timeout/.test(e.name);
 }
 
+/**
+ * How nodes are retried: 3 tries, waiting 1 s then 2 s, only for temporary
+ * model errors. Shared with the investigation agent (step 6).
+ */
+export const RECOVERY_RETRY_POLICY: RetryPolicy = {
+  maxAttempts: 3,
+  initialInterval: 1000,
+  backoffFactor: 2,
+  maxInterval: 8000,
+  jitter: true,
+  retryOn: (e) => e instanceof TemporaryModelError,
+  logWarning: false,
+};
+
+/**
+ * Wraps a model so its errors keep their kind: temporary ones become
+ * TemporaryModelError (retried), permanent ones become the usual HTTP errors
+ * (not retried).
+ */
+export function classifyModelErrors(model: ToolCallingModel): ToolCallingModel {
+  return {
+    invoke: async (messages: BaseMessage[]) => {
+      try {
+        return await model.invoke(messages);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (isTemporaryError(err))
+          throw new TemporaryModelError(
+            `Claude is busy or unreachable (${message})`,
+            (err as { status?: number }).status,
+          );
+        if (err instanceof HttpException) throw err;
+        const status = (err as { status?: number })?.status;
+        if (status === 401 || /api key/i.test(message))
+          throw new ServiceUnavailableException('Claude is not configured');
+        throw new BadGatewayException(`Claude request failed: ${message}`);
+      }
+    },
+  } as unknown as ToolCallingModel;
+}
+
 /** Errors this run saw and retried, for the reply. */
 interface RunStats {
   temporaryErrors: number;
@@ -91,15 +132,7 @@ export class LangGraphRecoveryService extends LangGraphPlannerService {
   private readonly busy = new Set<string>();
 
   /** How nodes are retried. Tests replace it so they do not wait. */
-  protected retryPolicy: RetryPolicy = {
-    maxAttempts: 3,
-    initialInterval: 1000,
-    backoffFactor: 2,
-    maxInterval: 8000,
-    jitter: true,
-    retryOn: (e) => e instanceof TemporaryModelError,
-    logWarning: false,
-  };
+  protected retryPolicy: RetryPolicy = RECOVERY_RETRY_POLICY;
 
   /**
    * LangChain does not retry on its own here: the graph's retry policy is the
@@ -222,30 +255,9 @@ export class LangGraphRecoveryService extends LangGraphPlannerService {
     return { graph, stats };
   }
 
-  /**
-   * Model errors keep their kind: temporary ones become TemporaryModelError
-   * (retried), permanent ones become the usual HTTP errors (not retried).
-   */
+  /** Model errors keep their kind (see classifyModelErrors). */
   protected guarded(model: ToolCallingModel): ToolCallingModel {
-    return {
-      invoke: async (messages: BaseMessage[]) => {
-        try {
-          return await model.invoke(messages);
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          if (isTemporaryError(err))
-            throw new TemporaryModelError(
-              `Claude is busy or unreachable (${message})`,
-              (err as { status?: number }).status,
-            );
-          if (err instanceof HttpException) throw err;
-          const status = (err as { status?: number })?.status;
-          if (status === 401 || /api key/i.test(message))
-            throw new ServiceUnavailableException('Claude is not configured');
-          throw new BadGatewayException(`Claude request failed: ${message}`);
-        }
-      },
-    } as unknown as ToolCallingModel;
+    return classifyModelErrors(model);
   }
 
   private toView(

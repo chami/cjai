@@ -143,7 +143,7 @@ describe('SqlService', () => {
       );
     const r = await service.ask('How many people?', 'C-02');
     expect(r).toMatchObject({ status: 'answered', attempts: 2 });
-    expect(r.rows).toEqual([{ n: 14 }]);
+    expect(r.rows).toEqual([{ n: 60 }]);
     expect(create.mock.calls[1][0].messages[2].content[0].content).toMatch(
       /participants\.client_id = :clientKey/,
     );
@@ -156,7 +156,7 @@ describe('SqlService', () => {
       ),
     );
     const r = await service.ask('Everyone?', 'C-02');
-    expect(r.rows).toEqual([{ n: 14 }]); // not all 41
+    expect(r.rows).toEqual([{ n: 60 }]); // not all 172
   });
 
   it('sends a timed-out query back to Claude', async () => {

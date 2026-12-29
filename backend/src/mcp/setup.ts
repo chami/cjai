@@ -69,19 +69,19 @@ function openDocuments(): { documents: ReportDocuments; path: string } | null {
   };
 }
 
-export interface ServerSetup {
-  /** What createCampaignMcpServer needs; the same for every session. */
-  options: CampaignServerOptions;
+/** The shared, read-only data both entry points serve from. */
+export interface ServerData {
+  db: DatabaseSync;
+  documents?: ReportDocuments;
+  /** An organisation's name, or undefined if there is no such organisation. */
+  organisationName(clientId: string): string | undefined;
   /** Lines for the startup log. */
   describe: string[];
   close(): void;
 }
 
-/** Opens everything, or throws with a message saying what is missing. */
-export function openServerSetup(): ServerSetup {
-  const clientId = process.env.MCP_CLIENT_ID?.trim();
-  if (!clientId) throw new Error('Set MCP_CLIENT_ID, e.g. C-01.');
-
+/** Opens the databases, read-only, or throws saying what is missing. */
+export function openServerData(): ServerData {
   const path = resolve(
     process.env.ASSESSMENT_DATABASE_PATH ?? dataFile('assessments.db'),
   );
@@ -91,29 +91,55 @@ export function openServerSetup(): ServerSetup {
     );
   // Read-only: nothing this server does can change the data.
   const db = new DatabaseSync(path, { readOnly: true });
-
-  const client = db
-    .prepare('SELECT name FROM clients WHERE id = ?')
-    .get(clientId) as { name: string } | undefined;
-  if (!client) {
-    db.close();
-    throw new Error(`Unknown organisation ${clientId}.`);
-  }
-
   const docs = openDocuments();
   return {
-    options: {
-      db: () => db,
-      ctx: { clientId, role: 'viewer' },
-      organisation: client.name,
-      documents: docs?.documents,
-    },
+    db,
+    documents: docs?.documents,
+    organisationName: (clientId) =>
+      (
+        db.prepare('SELECT name FROM clients WHERE id = ?').get(clientId) as
+          { name: string } | undefined
+      )?.name,
     describe: [
-      `ready: ${client.name} (${clientId}), read-only, ${path}`,
+      `data: ${path} (read-only)`,
       docs
         ? `documents: ${docs.path} (read-only)`
         : 'documents: none (no documents database)',
     ],
     close: () => db.close(),
+  };
+}
+
+export interface ServerSetup {
+  /** What createCampaignMcpServer needs; the same for every session. */
+  options: CampaignServerOptions;
+  /** Lines for the startup log. */
+  describe: string[];
+  close(): void;
+}
+
+/**
+ * stdio: one organisation for the whole process, from MCP_CLIENT_ID. The
+ * client that starts the process is trusted (it runs on your machine as
+ * you), so there is no token; HTTP uses tokens instead (http.ts).
+ */
+export function openServerSetup(): ServerSetup {
+  const clientId = process.env.MCP_CLIENT_ID?.trim();
+  if (!clientId) throw new Error('Set MCP_CLIENT_ID, e.g. C-01.');
+  const data = openServerData();
+  const organisation = data.organisationName(clientId);
+  if (!organisation) {
+    data.close();
+    throw new Error(`Unknown organisation ${clientId}.`);
+  }
+  return {
+    options: {
+      db: () => data.db,
+      ctx: { clientId, role: 'viewer' },
+      organisation,
+      documents: data.documents,
+    },
+    describe: [`ready: ${organisation} (${clientId})`, ...data.describe],
+    close: () => data.close(),
   };
 }

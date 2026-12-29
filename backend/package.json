@@ -20,7 +20,8 @@
     "chunk:compare": "ts-node --transpile-only scripts/compare-chunking.ts",
     "db:seed": "ts-node --transpile-only scripts/seed-assessments.ts",
     "mcp": "ts-node --transpile-only src/mcp/main.ts",
-    "mcp:http": "ts-node --transpile-only src/mcp/http.ts"
+    "mcp:http": "ts-node --transpile-only src/mcp/http.ts",
+    "mcp:token": "ts-node --transpile-only scripts/mcp-token.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.6.0",

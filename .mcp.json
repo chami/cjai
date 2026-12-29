@@ -12,6 +12,13 @@
         "MCP_CLIENT_ID": "C-01",
         "TS_NODE_PROJECT": "backend/tsconfig.json"
       }
+    },
+    "cjai-campaigns-http": {
+      "type": "http",
+      "url": "http://127.0.0.1:8090/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CJAI_MCP_TOKEN}"
+      }
     }
   }
 }

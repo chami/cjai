@@ -412,7 +412,7 @@ describe('campaign MCP server over stdio', () => {
     expect(ops.bounce_rate).toBeGreaterThan(85);
 
     await client.close();
-    expect(stderr).toContain('ready: Lumen Freight (C-01), read-only');
+    expect(stderr).toContain('ready: Lumen Freight (C-01)');
     expect(stderr).toContain('reminder_delivery ok');
   }, 30_000);
 

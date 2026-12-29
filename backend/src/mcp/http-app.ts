@@ -16,7 +16,16 @@
  * The app comes from the SDK's createMcpExpressApp: it parses JSON and, when
  * bound to localhost, checks the Host header against DNS rebinding (a web
  * page in your browser must not be able to reach a local MCP server).
+ *
+ * Step 6, authentication: every request to /mcp needs a bearer token
+ * (Authorization: Bearer …), checked by the SDK's requireBearerAuth with
+ * our verifier. No or bad token: 401; missing the required scope: 403. A
+ * session belongs to the token that opened it, and its MCP server is built
+ * for that caller (organisation, role, scopes).
  */
+import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
+import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
+import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -25,8 +34,12 @@ import { randomUUID } from 'crypto';
 import type { Request, Response } from 'express';
 
 export interface HttpAppOptions {
-  /** A new MCP server, one per session. */
-  newServer: () => Server;
+  /** A new MCP server for one session, built for the caller's token. */
+  newServer: (auth: AuthInfo) => Server;
+  /** Checks bearer tokens; every /mcp request needs one. */
+  verifier: OAuthTokenVerifier;
+  /** Scopes a token needs to use /mcp at all. Default none beyond a valid token. */
+  requiredScopes?: string[];
   /** The host the app will listen on. Default 127.0.0.1 (local only). */
   host?: string;
   /** Host names to accept when not bound to localhost (DNS rebinding check). */
@@ -39,6 +52,8 @@ export interface HttpAppOptions {
 interface Session {
   transport: StreamableHTTPServerTransport;
   server: Server;
+  /** The token that opened the session (its public ID). */
+  tokenId: string;
 }
 
 const SESSION_HEADER = 'mcp-session-id';
@@ -51,6 +66,31 @@ export function createMcpHttpApp(opts: HttpAppOptions) {
     allowedHosts: opts.allowedHosts,
   });
   const sessions = new Map<string, Session>();
+
+  // Authentication first: no valid token, no further (401, or 403 for scope).
+  app.use(
+    '/mcp',
+    requireBearerAuth({
+      verifier: opts.verifier,
+      requiredScopes: opts.requiredScopes,
+    }),
+  );
+  /** The verified token of a request that got past requireBearerAuth. */
+  const authOf = (req: Request) => req.auth as AuthInfo;
+
+  /**
+   * The session for this request, if the caller may use it. A session
+   * belongs to the token that opened it: another token, even a valid one,
+   * may not use its ID (a leaked session ID is not enough).
+   */
+  const sessionFor = (req: Request, res: Response, id: string) => {
+    const session = sessions.get(id);
+    // 404 tells the client its session is gone: start a new one.
+    if (!session) return void refuse(res, 404, 'Session not found.');
+    if (session.tokenId !== authOf(req).clientId)
+      return void refuse(res, 403, 'This session belongs to another token.');
+    return session;
+  };
 
   /** A JSON-RPC error with an HTTP status, for requests we refuse ourselves. */
   const refuse = (res: Response, status: number, message: string) =>
@@ -78,10 +118,8 @@ export function createMcpHttpApp(opts: HttpAppOptions) {
     guarded(async (req, res) => {
       const id = req.header(SESSION_HEADER);
       if (id) {
-        const session = sessions.get(id);
-        // 404 tells the client its session is gone: start a new one.
-        if (!session) return refuse(res, 404, 'Session not found.');
-        return session.transport.handleRequest(req, res, req.body);
+        const session = sessionFor(req, res, id);
+        return session?.transport.handleRequest(req, res, req.body);
       }
       if (!isInitializeRequest(req.body))
         return refuse(
@@ -92,12 +130,19 @@ export function createMcpHttpApp(opts: HttpAppOptions) {
       if (sessions.size >= maxSessions)
         return refuse(res, 503, 'Too many open sessions. Try again later.');
 
-      const server = opts.newServer();
+      const auth = authOf(req);
+      const server = opts.newServer(auth);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (sessionId) => {
-          sessions.set(sessionId, { transport, server });
-          log(`session ${sessionId} opened (${sessions.size} open)`);
+          sessions.set(sessionId, {
+            transport,
+            server,
+            tokenId: auth.clientId,
+          });
+          log(
+            `session ${sessionId} opened for ${auth.clientId} (${sessions.size} open)`,
+          );
         },
       });
       // Set before connect: the server chains its own clean-up after it.
@@ -115,9 +160,8 @@ export function createMcpHttpApp(opts: HttpAppOptions) {
   const inSession = guarded(async (req, res) => {
     const id = req.header(SESSION_HEADER);
     if (!id) return refuse(res, 400, 'Missing Mcp-Session-Id header.');
-    const session = sessions.get(id);
-    if (!session) return refuse(res, 404, 'Session not found.');
-    await session.transport.handleRequest(req, res);
+    const session = sessionFor(req, res, id);
+    await session?.transport.handleRequest(req, res);
   });
   app.get('/mcp', inSession);
   app.delete('/mcp', inSession);

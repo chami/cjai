@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "cjai-campaigns": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "-r",
+        "./backend/node_modules/ts-node/register/transpile-only",
+        "backend/src/mcp/main.ts"
+      ],
+      "env": {
+        "MCP_CLIENT_ID": "C-01",
+        "TS_NODE_PROJECT": "backend/tsconfig.json"
+      }
+    }
+  }
+}

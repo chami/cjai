@@ -73,6 +73,12 @@ export class VectorStore implements OnModuleDestroy {
 
   constructor(config: ConfigService) {
     const path = config.get<string>('DATABASE_PATH') ?? 'data/cjai.db';
+    // Read-only (DATABASE_READ_ONLY=true): for processes that only search,
+    // such as the MCP server. The tables must exist already.
+    if (config.get<string>('DATABASE_READ_ONLY') === 'true') {
+      this.db = new DatabaseSync(path, { readOnly: true });
+      return;
+    }
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(`
@@ -106,6 +112,14 @@ export class VectorStore implements OnModuleDestroy {
     }[];
     if (!cols.some((c) => c.name === column))
       this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+
+  /** A document's full extracted text, or undefined if there is no such document. */
+  documentText(id: string): string | undefined {
+    const row = this.db
+      .prepare('SELECT text FROM documents WHERE id = ?')
+      .get(id) as { text: string } | undefined;
+    return row?.text;
   }
 
   /** Save the document and all its chunks atomically. */

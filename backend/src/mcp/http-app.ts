@@ -22,6 +22,11 @@
  * our verifier. No or bad token: 401; missing the required scope: 403. A
  * session belongs to the token that opened it, and its MCP server is built
  * for that caller (organisation, role, scopes).
+ *
+ * Step 7: each token may make at most rateLimit.perMinute requests a minute
+ * (429 with Retry-After beyond that), and every refused request (401, 403,
+ * 404, 429…) goes to the audit log, so a run of bad tokens can be spotted.
+ * Bodies over 100 KB are refused (413) by the SDK's JSON parser.
  */
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
@@ -31,7 +36,8 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { randomUUID } from 'crypto';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import type { AuditSink } from './audit-log';
 
 export interface HttpAppOptions {
   /** A new MCP server for one session, built for the caller's token. */
@@ -46,6 +52,10 @@ export interface HttpAppOptions {
   allowedHosts?: string[];
   /** Sessions open at once, at most. Default 50. */
   maxSessions?: number;
+  /** Requests per token per minute, at most. Default 120. */
+  rateLimit?: { perMinute: number };
+  /** Where refused requests are recorded (step 7). */
+  audit?: AuditSink;
   log?: (message: string) => void;
 }
 
@@ -67,6 +77,22 @@ export function createMcpHttpApp(opts: HttpAppOptions) {
   });
   const sessions = new Map<string, Session>();
 
+  // Step 7: record every refused /mcp request, with the token if known.
+  // (Registered first, so it also sees what the bearer check refuses.)
+  app.use('/mcp', (req: Request, res: Response, next: NextFunction) => {
+    res.on('finish', () => {
+      if (res.statusCode < 400) return;
+      opts.audit?.({
+        transport: 'http',
+        tokenId: req.auth?.clientId,
+        method: 'http',
+        target: `${req.method} ${res.statusCode}`,
+        outcome: 'refused',
+      });
+    });
+    next();
+  });
+
   // Authentication first: no valid token, no further (401, or 403 for scope).
   app.use(
     '/mcp',
@@ -77,6 +103,31 @@ export function createMcpHttpApp(opts: HttpAppOptions) {
   );
   /** The verified token of a request that got past requireBearerAuth. */
   const authOf = (req: Request) => req.auth as AuthInfo;
+
+  // Step 7: at most perMinute requests per token in each minute. A fixed
+  // window per token: simple, and enough to stop runaway clients and fast
+  // scraping. (Several server instances would need a shared store.)
+  const perMinute = opts.rateLimit?.perMinute ?? 120;
+  const windows = new Map<string, { start: number; count: number }>();
+  app.use('/mcp', (req: Request, res: Response, next: NextFunction) => {
+    const tokenId = authOf(req).clientId;
+    const now = Date.now();
+    let window = windows.get(tokenId);
+    if (!window || now - window.start >= 60_000) {
+      window = { start: now, count: 0 };
+      windows.set(tokenId, window);
+    }
+    if (++window.count > perMinute) {
+      const wait = Math.ceil((window.start + 60_000 - now) / 1000);
+      res.set('Retry-After', String(wait));
+      return refuse(
+        res,
+        429,
+        `Too many requests: at most ${perMinute} a minute per token. Try again in ${wait} s.`,
+      );
+    }
+    next();
+  });
 
   /**
    * The session for this request, if the caller may use it. A session

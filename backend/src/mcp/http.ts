@@ -21,12 +21,20 @@
  *                            server speaks plain HTTP, so tokens would cross
  *                            the network readable; put HTTPS in front first
  *   MCP_HTTP_ALLOWED_HOSTS   comma-separated Host names to accept when remote
+ *   MCP_RATE_LIMIT_PER_MINUTE  requests per token per minute, default 120
+ *   MCP_AUDIT_PATH           audit log, default backend/data/mcp-audit.jsonl
  */
 import { existsSync } from 'fs';
 import { resolve } from 'path';
 import { createCampaignMcpServer } from './campaign-mcp-server';
 import { createMcpHttpApp } from './http-app';
-import { log, logCall, openServerData } from './setup';
+import {
+  log,
+  logCall,
+  logInternalError,
+  openAuditLog,
+  openServerData,
+} from './setup';
 import {
   callerOf,
   serverOptionsFor,
@@ -51,6 +59,7 @@ function main() {
       resolve(__dirname, '..', '..', 'data', 'mcp-tokens.json'),
   );
   const tokens = new TokenStore(tokensPath);
+  const audit = openAuditLog();
   const data = openServerData();
 
   const { app, closeAll } = createMcpHttpApp({
@@ -61,7 +70,20 @@ function main() {
     newServer: (auth) => {
       const caller = callerOf(auth);
       return createCampaignMcpServer(
-        serverOptionsFor(caller, { ...data, db: () => data.db }),
+        {
+          ...serverOptionsFor(caller, { ...data, db: () => data.db }),
+          // Step 7: every data request, labelled with who made it.
+          audit: (event) =>
+            audit.sink({
+              transport: 'http',
+              tokenId: caller.tokenId,
+              user: caller.user,
+              organisation: caller.clientId,
+              role: caller.role,
+              ...event,
+            }),
+          onInternalError: logInternalError,
+        },
         (c) =>
           logCall({
             ...c,
@@ -74,6 +96,11 @@ function main() {
       .map((h) => h.trim())
       .filter(Boolean),
     log,
+    // Step 7: refused requests are audited, and each token is rate limited.
+    audit: audit.sink,
+    rateLimit: {
+      perMinute: Number(process.env.MCP_RATE_LIMIT_PER_MINUTE ?? 120),
+    },
   });
 
   // Express 5 calls this callback with the error when listening fails
@@ -89,6 +116,7 @@ function main() {
         ? `tokens: ${tokensPath} (${tokens.list().length})`
         : `tokens: none yet: issue one with "npm run mcp:token -- issue …" (every request gets 401 until then)`,
     );
+    log(`audit: ${audit.path}`);
     log(`listening on http://${host}:${port}/mcp (bearer token required)`);
   });
 

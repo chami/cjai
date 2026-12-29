@@ -11,14 +11,37 @@
  */
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createCampaignMcpServer } from './campaign-mcp-server';
-import { log, logCall, openServerSetup } from './setup';
+import {
+  log,
+  logCall,
+  logInternalError,
+  openAuditLog,
+  openServerSetup,
+} from './setup';
 
 async function main() {
   const setup = openServerSetup();
-  const server = createCampaignMcpServer(setup.options, logCall);
+  const audit = openAuditLog();
+  const { clientId, role } = setup.options.ctx;
+  const server = createCampaignMcpServer(
+    {
+      ...setup.options,
+      // stdio has no token: the audit names the organisation it runs as.
+      audit: (event) =>
+        audit.sink({
+          transport: 'stdio',
+          organisation: clientId,
+          role,
+          ...event,
+        }),
+      onInternalError: logInternalError,
+    },
+    logCall,
+  );
 
   await server.connect(new StdioServerTransport());
   setup.describe.forEach(log);
+  log(`audit: ${audit.path}`);
 
   const close = () => {
     void server.close().finally(() => {

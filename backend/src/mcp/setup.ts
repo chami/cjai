@@ -21,8 +21,26 @@ import { resolve } from 'path';
 import { AskService } from '../modules/documents/ask.service';
 import { EmbeddingsService } from '../modules/documents/embeddings.service';
 import { VectorStore } from '../modules/documents/vector.store';
+import { fileAuditSink } from './audit-log';
 import type { CallLogger, CampaignServerOptions } from './campaign-mcp-server';
 import type { ReportDocuments } from './report-documents';
+
+/**
+ * Step 7: the audit log, MCP_AUDIT_PATH (default backend/data/mcp-audit.jsonl).
+ * One JSON line per data request and per refused HTTP request.
+ */
+export const openAuditLog = () => {
+  const path = resolve(
+    process.env.MCP_AUDIT_PATH ?? dataFile('mcp-audit.jsonl'),
+  );
+  return { path, sink: fileAuditSink(path) };
+};
+
+/** Step 7: an unexpected error's details go to the server log only. */
+export const logInternalError = (error: unknown, where: string) =>
+  log(
+    `internal error in ${where}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+  );
 
 /** Logs go to stderr: on stdio, stdout belongs to the protocol. */
 export const log = (message: string) =>

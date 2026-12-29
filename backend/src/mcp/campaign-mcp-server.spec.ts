@@ -3,7 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
@@ -383,6 +383,8 @@ describe('campaign MCP server over stdio', () => {
         ASSESSMENT_DATABASE_PATH: dbPath,
         // No documents database here: the server runs without documents.
         DOCUMENTS_DATABASE_PATH: join(dir, 'missing.db'),
+        // Step 7: the audit log goes to the temp folder, not backend/data.
+        MCP_AUDIT_PATH: join(dir, 'audit.jsonl'),
         ...env,
       },
       stderr: 'pipe',
@@ -414,7 +416,23 @@ describe('campaign MCP server over stdio', () => {
     await client.close();
     expect(stderr).toContain('ready: Lumen Freight (C-01)');
     expect(stderr).toContain('reminder_delivery ok');
-  }, 30_000);
+    // One audit line per data request; argument values are not in it.
+    const audit = readFileSync(join(dir, 'audit.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(audit).toContainEqual(
+      expect.objectContaining({
+        transport: 'stdio',
+        organisation: 'C-01',
+        method: 'tools/call',
+        target: 'reminder_delivery',
+        argumentKeys: ['campaign_ids', 'by_department'],
+        outcome: 'ok',
+      }),
+    );
+    expect(JSON.stringify(audit)).not.toContain('CMP-0104');
+  }, 60_000); // starts a real ts-node process: slow when the whole suite runs at once
 
   it('refuses to start for an unknown organisation', async () => {
     const transport = start({ MCP_CLIENT_ID: 'C-99' });
@@ -423,5 +441,5 @@ describe('campaign MCP server over stdio', () => {
     const client = new Client({ name: 'stdio-test', version: '1.0.0' });
     await expect(client.connect(transport)).rejects.toThrow();
     expect(stderr).toContain('Unknown organisation C-99');
-  }, 30_000);
+  }, 60_000); // starts a real ts-node process: slow when the whole suite runs at once
 });

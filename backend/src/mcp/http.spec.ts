@@ -9,8 +9,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedAssessmentDatabase } from '../modules/assessment-data/seed';
+import type { AuditEvent } from './audit-log';
 import { createCampaignMcpServer } from './campaign-mcp-server';
-import { createMcpHttpApp } from './http-app';
+import { createMcpHttpApp, type HttpAppOptions } from './http-app';
 import type { ReportDocuments } from './report-documents';
 import {
   callerOf,
@@ -40,7 +41,10 @@ describe('MCP over Streamable HTTP', () => {
     search: () => Promise.resolve([]),
   };
 
-  const start = async (maxSessions?: number) => {
+  const start = async (
+    maxSessions?: number,
+    more: Partial<HttpAppOptions> = {},
+  ) => {
     mcp = createMcpHttpApp({
       verifier: tokenVerifier(tokens, (id) => ['C-01', 'C-02'].includes(id)),
       requiredScopes: ['campaigns:read'],
@@ -55,6 +59,7 @@ describe('MCP over Streamable HTTP', () => {
         ),
       maxSessions,
       log: (m) => logs.push(m),
+      ...more,
     });
     listener = await new Promise<HttpServer>((ok) => {
       const l = mcp.app.listen(0, '127.0.0.1', () => ok(l));
@@ -246,6 +251,88 @@ describe('MCP over Streamable HTTP', () => {
         }).end(),
       );
       expect(JSON.parse(res)).toEqual({ ok: true, sessions: 0 });
+    });
+  });
+
+  describe('limits and audit (step 7)', () => {
+    it('rate-limits each token: 429 with Retry-After, other tokens unaffected', async () => {
+      await stop();
+      const audit: Omit<AuditEvent, 'time'>[] = [];
+      await start(undefined, {
+        rateLimit: { perMinute: 3 },
+        audit: (e) => audit.push(e),
+      });
+      const auth = bearer(t.lumenViewer.token);
+      const statuses: number[] = [];
+      let retryAfter = '';
+      for (let i = 0; i < 4; i++) {
+        const res = await new Promise<{ status: number; retry?: string }>(
+          (ok, fail) => {
+            const req = request(
+              url,
+              {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  accept: 'application/json, text/event-stream',
+                  ...auth,
+                },
+              },
+              (r) => {
+                r.resume();
+                r.on('end', () =>
+                  ok({
+                    status: r.statusCode ?? 0,
+                    retry: r.headers['retry-after'] as string | undefined,
+                  }),
+                );
+              },
+            );
+            req.on('error', fail);
+            req.end(JSON.stringify(initialize));
+          },
+        );
+        statuses.push(res.status);
+        if (res.retry) retryAfter = res.retry;
+      }
+      expect(statuses).toEqual([200, 200, 200, 429]);
+      expect(Number(retryAfter)).toBeGreaterThan(0);
+      // Another token has its own allowance.
+      const other = await raw('POST', initialize, bearer(t.harborViewer.token));
+      expect(other.status).toBe(200);
+      // The refusal is in the audit log, with the token, not the token value.
+      expect(audit).toContainEqual(
+        expect.objectContaining({
+          method: 'http',
+          target: 'POST 429',
+          tokenId: t.lumenViewer.id,
+          outcome: 'refused',
+        }),
+      );
+      expect(JSON.stringify(audit)).not.toContain(t.lumenViewer.token);
+    });
+
+    it('audits refused tokens too (no token ID known)', async () => {
+      await stop();
+      const audit: Omit<AuditEvent, 'time'>[] = [];
+      await start(undefined, { audit: (e) => audit.push(e) });
+      await raw('POST', initialize, bearer('cjai_mcp_made-up'));
+      expect(audit).toEqual([
+        {
+          transport: 'http',
+          tokenId: undefined,
+          method: 'http',
+          target: 'POST 401',
+          outcome: 'refused',
+        },
+      ]);
+    });
+
+    it('refuses bodies over 100 KB (413)', async () => {
+      const big = { ...initialize, padding: 'x'.repeat(150_000) };
+      const res = await raw('POST', big, bearer(t.lumenViewer.token));
+      expect(res.status).toBe(413);
+      expect(mcp.sessions.size).toBe(0);
     });
   });
 

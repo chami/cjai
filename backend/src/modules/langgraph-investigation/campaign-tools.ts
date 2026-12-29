@@ -343,6 +343,9 @@ export function campaignTools(deps: CampaignToolDeps): ReadTool[] {
   ];
 }
 
-export function campaignRegistry(deps: CampaignToolDeps): ToolRegistry {
-  return new ToolRegistry().register(...campaignTools(deps));
+export function campaignRegistry(
+  deps: CampaignToolDeps,
+  opts?: ConstructorParameters<typeof ToolRegistry>[0],
+): ToolRegistry {
+  return new ToolRegistry(opts).register(...campaignTools(deps));
 }

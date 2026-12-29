@@ -107,9 +107,17 @@ export class ToolRegistry {
    *   write tools cannot be used.
    * @param retryDelayMs wait before the first retry; it doubles each time
    *   (300 ms, 600 ms, …). Tests pass 0.
+   * @param hideErrorDetails for callers outside the app (the MCP server):
+   *   an unexpected error's message (SQL, paths, URLs) is not put in the
+   *   result; onUnexpectedError gets it instead, for the server's own log.
    */
   constructor(
-    private readonly opts: { actions?: ActionSink; retryDelayMs?: number } = {},
+    private readonly opts: {
+      actions?: ActionSink;
+      retryDelayMs?: number;
+      hideErrorDetails?: boolean;
+      onUnexpectedError?: (error: unknown, tool: string) => void;
+    } = {},
   ) {}
 
   /** Adds tools. Two tools with one name would be ambiguous, so that throws. */
@@ -273,7 +281,9 @@ export class ToolRegistry {
         ? `Error: ${tool.definition.name} ${message} while preparing. Nothing was done. Tell the user it is slow right now.`
         : `Error: ${tool.definition.name} ${message}${tries}. Try a narrower request (fewer rows, a more specific question), or tell the user it is slow right now.`;
     // A bug or an outage: say so, so Claude does not keep trying.
-    return `Error: the tool failed${tries} (${message}). Do not retry the same call; tell the user it is unavailable.`;
+    this.opts.onUnexpectedError?.(e, tool.definition.name);
+    const detail = this.opts.hideErrorDetails ? '' : ` (${message})`;
+    return `Error: the tool failed${tries}${detail}. Do not retry the same call; tell the user it is unavailable.`;
   }
 }
 
